@@ -1,0 +1,224 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --color-primary: 14 165 233;
+    --color-primary-foreground: 255 255 255;
+    --color-medical: 14 165 233;
+    --color-alert: 245 158 11;
+  }
+
+  * {
+    @apply border-gray-200;
+  }
+
+  body {
+    @apply bg-gray-50 text-gray-900 antialiased;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  :focus-visible {
+    @apply outline-none ring-2 ring-medical-500 ring-offset-2;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .btn-primary {
+    @apply btn bg-medical-600 text-white hover:bg-medical-700 active:bg-medical-800 focus-visible:ring-medical-500 shadow-medical;
+  }
+
+  .btn-secondary {
+    @apply btn bg-white text-gray-700 border border-gray-300 hover:bg-gray-50 active:bg-gray-100 focus-visible:ring-gray-500 shadow-card;
+  }
+
+  .btn-ghost {
+    @apply btn bg-transparent text-gray-600 hover:bg-gray-100 active:bg-gray-200 focus-visible:ring-gray-500;
+  }
+
+  .btn-danger {
+    @apply btn bg-red-600 text-white hover:bg-red-700 active:bg-red-800 focus-visible:ring-red-500 shadow-red-500/20;
+  }
+
+  .btn-success {
+    @apply btn bg-primary-600 text-white hover:bg-primary-700 active:bg-primary-800 focus-visible:ring-primary-500 shadow-primary-500/20;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 transition-all duration-200 focus:border-medical-500 focus:ring-2 focus:ring-medical-500/20 focus:outline-none disabled:bg-gray-50 disabled:text-gray-500;
+  }
+
+  .label {
+    @apply block text-sm font-medium text-gray-700 mb-1.5;
+  }
+
+  .card {
+    @apply bg-white rounded-xl border border-gray-100 shadow-card hover:shadow-card-hover transition-shadow duration-300;
+  }
+
+  .card-hover {
+    @apply card hover:shadow-card-hover transition-shadow duration-300;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+
+  .badge-primary {
+    @apply badge bg-primary-100 text-primary-800;
+  }
+
+  .badge-medical {
+    @apply badge bg-medical-100 text-medical-800;
+  }
+
+  .badge-alert {
+    @apply badge bg-alert-100 text-alert-800;
+  }
+
+  .badge-red {
+    @apply badge bg-red-100 text-red-800;
+  }
+
+  .badge-gray {
+    @apply badge bg-gray-100 text-gray-800;
+  }
+
+  .page-container {
+    @apply min-h-screen bg-gray-50;
+  }
+
+  .page-header {
+    @apply sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-gray-100;
+  }
+
+  .container-main {
+    @apply max-w-7xl mx-auto px-4 sm:px-6 lg:px-8;
+  }
+
+  .section {
+    @apply py-8 sm:py-12 lg:py-16;
+  }
+
+  .glass {
+    @apply bg-white/80 backdrop-blur-lg border border-white/20;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .animate-in {
+    animation: fadeIn 0.3s ease-out, slideUp 0.4s ease-out;
+  }
+
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Custom scrollbar for webkit */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  @apply bg-gray-100;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply bg-gray-300 rounded-full hover:bg-gray-400;
+}
+
+/* Toast customization */
+.toast-container {
+  @apply z-50;
+}
+
+.toast {
+  @apply rounded-xl border border-gray-100 shadow-card-hover px-4 py-3 text-sm;
+}
+
+.toast-success {
+  @apply border-primary-200 bg-primary-50 text-primary-900;
+}
+
+.toast-error {
+  @apply border-red-200 bg-red-50 text-red-900;
+}
+
+.toast-loading {
+  @apply border-medical-200 bg-medical-50 text-medical-900;
+}
+
+/* Modal backdrop */
+.modal-backdrop {
+  @apply fixed inset-0 bg-black/50 backdrop-blur-sm z-50 animate-fade-in;
+}
+
+.modal-content {
+  @apply fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-full max-w-lg rounded-2xl bg-white p-6 shadow-medical-lg animate-scale-in;
+}
+
+/* NFC Animation */
+@keyframes nfc-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 0 16px rgba(14, 165, 233, 0);
+  }
+}
+
+.nfc-pulse {
+  animation: nfc-pulse 2s infinite;
+}
+
+/* Loading skeleton */
+.skeleton {
+  @apply animate-pulse bg-gray-200 rounded;
+}
+
+/* File type icons */
+.file-icon {
+  @apply w-12 h-12 rounded-lg flex items-center justify-center text-2xl;
+}
+
+/* Progress ring */
+.progress-ring {
+  transform: rotate(-90deg);
+}
+
+.progress-ring-circle {
+  transition: stroke-dashoffset 0.5s ease-out;
+}
+
+/* Tab styles */
+.tab {
+  @apply relative px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:text-gray-900;
+}
+
+.tab-active {
+  @apply text-medical-600;
+}
+
+.tab-active::after {
+  @apply content-[''] absolute bottom-0 left-0 right-0 h-0.5 bg-medical-600 rounded-full animate-scale-in;
+}
