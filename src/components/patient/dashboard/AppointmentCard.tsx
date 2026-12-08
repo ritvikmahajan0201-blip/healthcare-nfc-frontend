@@ -2,7 +2,7 @@ import { motion } from 'framer-motion'
 import toast from 'react-hot-toast'
 import { Eye, Star, PersonStanding } from 'lucide-react'
 import { getInitials } from '../../../lib/utils'
-import { lift, rise, draw } from '../../doctor/dashboard/motion'
+import { REDUCED, lift, rise, tx } from '../../doctor/dashboard/motion'
 
 const PIN_COLORS = ['#FDBA74', '#93C5FD', '#C4B5FD', '#86EFAC', '#FCA5A5']
 
@@ -29,7 +29,7 @@ function MapArt() {
       <rect x="18" y="128" width="38" height="26" rx="4" fill="#DDEFD9" />
       <rect x="96" y="150" width="30" height="34" rx="4" fill="#DDEFD9" />
       {/* streets */}
-      <g stroke="#fff" strokeLinecap="round">
+      <g stroke="#fff" strokeLinecap="round" fill="none">
         <path d="M0 40 L200 58" strokeWidth="6" />
         <path d="M0 110 C60 100 110 120 200 140" strokeWidth="7" />
         <path d="M40 0 L58 200" strokeWidth="5" />
@@ -41,7 +41,7 @@ function MapArt() {
       {/* route */}
       <motion.path d="M118 64 C104 78 92 84 98 102 C104 118 82 130 76 142 C70 156 74 166 70 176"
         fill="none" stroke="#4F46E5" strokeWidth="2.2" strokeDasharray="5 4" strokeLinecap="round"
-        variants={draw(1, 0.5, 1.4)} initial="undrawn" animate="drawn" />
+        initial={REDUCED ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={tx({ duration: 0.8, delay: 0.5 })} />
     </svg>
   )
 }

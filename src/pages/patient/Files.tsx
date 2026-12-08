@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Upload,
@@ -51,11 +51,8 @@ export function PatientFiles() {
   const [view, setView] = useState<'grid' | 'list'>('grid')
   const navigate = useNavigate()
 
-  useEffect(() => {
-    loadFiles()
-  }, [])
 
-  const loadFiles = async () => {
+  const loadFiles = useCallback(async () => {
     try {
       const response = await patientApi.getFiles()
       if (response.success && response.data) {
@@ -66,7 +63,11 @@ export function PatientFiles() {
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [setFiles, setIsLoading])
+
+  useEffect(() => {
+    loadFiles()
+  }, [loadFiles])
 
   const [isDeleting, setIsDeleting] = useState(false)
   const handleDelete = async (id: string) => {

@@ -4,7 +4,7 @@ import { PersonStanding } from 'lucide-react'
 import { Dropdown } from '../../ui/Dropdown'
 import { cn } from '../../../lib/utils'
 import type { ActivityPeriod, ActivitySeries } from '../../../lib/mockPatientDashboard'
-import { rise, draw } from '../../doctor/dashboard/motion'
+import { REDUCED, draw, rise, tx } from '../../doctor/dashboard/motion'
 
 const W = 520
 const H = 250
@@ -76,8 +76,20 @@ export function ActivityChart({ data }: ActivityChartProps) {
         <span className="inline-flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-pat-orange" />Running</span>
       </div>
 
-      <div className="relative mt-2">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label={`Activity: ${series.labels[sel]} ${series.walking[sel]} minutes walking`}>
+      <div className="mt-2 -mx-2 px-2 overflow-x-auto">
+      <div className="relative min-w-[460px] sm:min-w-0">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="w-full h-auto rounded-lg"
+          role="img"
+          tabIndex={0}
+          aria-label={`Activity: ${series.labels[sel]}, ${series.walking[sel]} minutes walking, ${series.running[sel]} minutes running. Use left and right arrow keys to change day.`}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+            e.preventDefault()
+            setSelected((s) => (Math.min(s, n - 1) + (e.key === 'ArrowRight' ? 1 : -1) + n) % n)
+          }}
+        >
           <defs>
             <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stopColor="#38BDF8" stopOpacity="0.35" />
@@ -92,7 +104,7 @@ export function ActivityChart({ data }: ActivityChartProps) {
             </g>
           ))}
 
-          <motion.path key={`a-${period}`} d={areaPath} fill={`url(#${fillId})`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.8, delay: 0.6 }} />
+          <motion.path key={`a-${period}`} d={areaPath} fill={`url(#${fillId})`} initial={REDUCED ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={tx({ duration: 0.8, delay: 0.6 })} />
           <motion.path key={`r-${period}`} d={smoothPath(run)} fill="none" stroke="#F97362" strokeOpacity="0.55" strokeWidth="2"
             variants={draw(1, 0, 1.1)} initial="undrawn" animate="drawn" />
           <motion.path key={`w-${period}`} d={walkPath} fill="none" stroke="#38BDF8" strokeWidth="2.5"
@@ -135,6 +147,7 @@ export function ActivityChart({ data }: ActivityChartProps) {
           <PersonStanding className="w-3 h-3 text-pat-text" aria-hidden="true" />
           {series.walking[sel]}m Walking
         </div>
+      </div>
       </div>
     </motion.section>
   )

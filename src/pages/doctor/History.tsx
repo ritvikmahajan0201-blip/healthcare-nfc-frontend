@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   History,
   Calendar,
@@ -59,11 +59,8 @@ export function DoctorHistory() {
   const [currentPage, setCurrentPage] = useState(1)
   const itemsPerPage = 10
 
-  useEffect(() => {
-    loadScanHistory()
-  }, [])
 
-  const loadScanHistory = async () => {
+  const loadScanHistory = useCallback(async () => {
     try {
       const [response, reqs] = await Promise.all([doctorApi.getScanHistory(), doctorApi.getAccessRequests()])
       if (response.success && response.data) {
@@ -92,7 +89,11 @@ export function DoctorHistory() {
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [setIsLoading, setNFCScanEvents, setScans])
+
+  useEffect(() => {
+    loadScanHistory()
+  }, [loadScanHistory])
 
   const filteredScans = scans.filter((scan) => {
     if (filters.status !== 'all' && scan.status !== filters.status) return false

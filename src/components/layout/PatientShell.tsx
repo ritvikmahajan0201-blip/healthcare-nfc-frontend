@@ -57,7 +57,7 @@ function Rail({ onNavigate, onSignOut, labels }: { onNavigate?: () => void; onSi
               className={cn(
                 'flex items-center gap-3 rounded-2xl transition-colors',
                 labels ? 'h-12 px-3' : 'w-12 h-12 justify-center',
-                active ? 'bg-pat-primary text-white shadow-soft' : 'text-gray-300 hover:text-pat-primary hover:bg-pat-primarySoft'
+                active ? 'bg-pat-primary text-white shadow-soft' : 'text-[#8B8BA3] hover:text-pat-primary hover:bg-pat-primarySoft'
               )}
             >
               <item.icon className="w-5 h-5 flex-shrink-0" aria-hidden="true" />
@@ -71,7 +71,7 @@ function Rail({ onNavigate, onSignOut, labels }: { onNavigate?: () => void; onSi
         onClick={onSignOut}
         title="Sign out"
         aria-label="Sign out"
-        className={cn('mt-auto flex items-center gap-3 rounded-2xl text-gray-300 hover:text-pat-orange hover:bg-orange-50 transition-colors', labels ? 'h-12 px-7 w-full' : 'w-12 h-12 justify-center')}
+        className={cn('mt-auto flex items-center gap-3 rounded-2xl text-[#8B8BA3] hover:text-pat-orange hover:bg-orange-50 transition-colors', labels ? 'h-12 px-7 w-full' : 'w-12 h-12 justify-center')}
       >
         <LogOut className="w-5 h-5" aria-hidden="true" />
         {labels && <span className="text-sm font-semibold text-pat-text">Sign out</span>}
@@ -86,7 +86,7 @@ export function PatientShell() {
   const [signOutOpen, setSignOutOpen] = useState(false)
 
   return (
-    <div className="min-h-screen bg-pat-bg font-pat text-pat-text p-0 lg:p-6">
+    <div className="theme-pat min-h-screen bg-pat-bg font-pat text-pat-text p-0 lg:p-6">
       <div className="flex min-h-screen lg:min-h-[calc(100vh-3rem)] bg-pat-surface lg:rounded-shell shadow-soft overflow-hidden">
         {/* Icon rail from lg; drawer with labels below */}
         <aside className="hidden lg:block w-[100px] flex-shrink-0 bg-pat-surface border-r border-pat-border">

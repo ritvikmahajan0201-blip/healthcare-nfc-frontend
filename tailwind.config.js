@@ -32,7 +32,7 @@ export default {
           orange: '#F97362',
           sky: '#38BDF8',
           text: '#1E1B39',
-          muted: '#9A9AB0',
+          muted: '#6B6B85', // design used #9A9AB0 (2.7:1 contrast); darkened to pass WCAG AA
           border: '#EEEFF4',
         },
         primary: {

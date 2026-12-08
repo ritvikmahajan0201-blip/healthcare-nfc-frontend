@@ -1,6 +1,6 @@
 import { motion } from 'framer-motion'
 import type { ExerciseRow } from '../../../lib/mockPatientDashboard'
-import { lift, rise } from '../../doctor/dashboard/motion'
+import { REDUCED, lift, rise, tx } from '../../doctor/dashboard/motion'
 
 /** Duffel bag and water bottle */
 function BagIllustration() {
@@ -55,9 +55,9 @@ export function ExercisesCard({ rows }: { rows: ExerciseRow[] }) {
                   <motion.div
                     className="h-full rounded-full bg-pat-primary"
                     style={{ opacity: 1 - i * 0.2 }}
-                    initial={{ width: 0 }}
+                    initial={REDUCED ? false : { width: 0 }}
                     animate={{ width: `${(r.done / r.goal) * 100}%` }}
-                    transition={{ duration: 0.9, delay: 0.4 + i * 0.1 }}
+                    transition={tx({ duration: 0.9, delay: 0.4 + i * 0.1 })}
                   />
                 </div>
               </li>

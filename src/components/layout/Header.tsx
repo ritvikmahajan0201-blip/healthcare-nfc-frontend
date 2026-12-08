@@ -80,7 +80,7 @@ export function Header() {
               </span>
             </Link>
 
-            <div className="hidden md:flex items-center gap-1">
+            <div className="hidden lg:flex items-center gap-1">
               {navItems.map((item) => (
                 <NavLink
                   key={item.name}
@@ -136,7 +136,7 @@ export function Header() {
             <Button
               variant="ghost"
               size="sm"
-              className="md:hidden"
+              className="lg:hidden"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
               aria-expanded={mobileMenuOpen}
@@ -147,7 +147,7 @@ export function Header() {
         </div>
 
         {mobileMenuOpen && (
-          <div className="md:hidden py-4 border-t border-gray-100 animate-slide-down">
+          <div className="lg:hidden py-4 border-t border-gray-100 animate-slide-down">
             <div className="flex flex-col gap-1">
               {navItems.map((item) => (
                 <NavLink

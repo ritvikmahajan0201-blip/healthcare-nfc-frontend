@@ -5,7 +5,7 @@ import { cn } from '../../../lib/utils'
 import type { BodyMetric } from '../../../lib/mockVitals'
 import { HumanFigure } from './HumanFigure'
 import { FIGURE_H, FIGURE_W, HOTSPOTS } from './geometry'
-import { rise } from './motion'
+import { REDUCED, rise, tx } from './motion'
 
 type HotspotId = keyof typeof HOTSPOTS
 const pct = (v: number, of: number) => `${(v / of) * 100}%`
@@ -24,8 +24,8 @@ function Hotspot({ id, active, label, onClick }: { id: HotspotId; active: boolea
       {/* pulsing ring */}
       <motion.span
         className="absolute inset-0 rounded-full bg-doc-accent/25"
-        animate={{ scale: [0.6, 1.25, 0.6], opacity: [0.7, 0.15, 0.7] }}
-        transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
+        animate={REDUCED ? undefined : { scale: [0.6, 1.25, 0.6], opacity: [0.7, 0.15, 0.7] }}
+        transition={tx({ duration: 2.2, repeat: Infinity, ease: 'easeInOut' })}
       />
       <span className={cn('relative w-3 h-3 rounded-full bg-doc-accent shadow-glow flex items-center justify-center transition-transform', active ? 'scale-125' : 'group-hover:scale-110')}>
         <span className="w-1 h-1 rounded-full bg-white" />
@@ -81,7 +81,7 @@ export function BodyModel({ metrics, onOpenReports }: BodyModelProps) {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              transition={{ duration: 0.2 }}
+              transition={tx({ duration: 0.2 })}
               className="absolute w-[112px] rounded-lg border border-doc-accent bg-doc-bg px-3 py-2.5 text-left hover:shadow-glow transition-shadow"
               style={{
                 left: `calc(${pct(anchor.x, FIGURE_W)} + ${anchor.x > FIGURE_W / 2 ? '-6px' : '18px'})`,

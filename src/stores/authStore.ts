@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import React, { ReactNode, useEffect } from 'react'
 import type { User, PatientProfile, DoctorProfile } from '../types'
 import { secureStorage, rateLimiter, clearLegacyStorage } from '../lib/secureStorage'
 import { authApi, refreshSessionOnce } from '../lib/api'
@@ -67,39 +66,4 @@ export const useAuthStore = create<AuthState>()((set) => ({
       set({ user: null, isAuthenticated: false, isLoading: false })
     }
   },
-}))
-
-// AuthProvider component
-export function AuthProvider({ children }: { children: ReactNode }) {
-  const { initializeAuth, isLoading } = useAuthStore()
-
-  useEffect(() => {
-    initializeAuth()
-  }, [initializeAuth])
-
-  // Show loading while initializing
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="animate-spin rounded-full h-8 w-8 border-3 border-medical-600 border-t-transparent" />
-      </div>
-    )
-  }
-
-  return <React.Fragment>{children}</React.Fragment>
-}
-
-// Selectors
-export const useUser = () => useAuthStore((state) => state.user)
-export const useIsAuthenticated = () => useAuthStore((state) => state.isAuthenticated)
-export const usePatientProfile = () => useAuthStore((state) => state.patientProfile)
-export const useDoctorProfile = () => useAuthStore((state) => state.doctorProfile)
-export const useAuthActions = () => useAuthStore((state) => ({
-  login: state.login,
-  logout: state.logout,
-  setPatientProfile: state.setPatientProfile,
-  setDoctorProfile: state.setDoctorProfile,
-  updateUser: state.updateUser,
-  setLoading: state.setLoading,
-  initializeAuth: state.initializeAuth,
 }))

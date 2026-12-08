@@ -93,20 +93,12 @@
     @apply badge bg-gray-100 text-gray-800;
   }
 
-  .page-container {
-    @apply min-h-screen bg-gray-50;
-  }
-
   .page-header {
     @apply sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-gray-100;
   }
 
   .container-main {
     @apply max-w-7xl mx-auto px-4 sm:px-6 lg:px-8;
-  }
-
-  .section {
-    @apply py-8 sm:py-12 lg:py-16;
   }
 
   .glass {
@@ -147,78 +139,25 @@
   @apply bg-gray-300 rounded-full hover:bg-gray-400;
 }
 
-/* Toast customization */
-.toast-container {
-  @apply z-50;
+/* Dashboard themes: visible focus rings (cyan in the doctor theme, indigo in the patient theme) */
+.theme-doc :focus-visible {
+  outline: 2px solid #22D3EE;
+  outline-offset: 2px;
 }
 
-.toast {
-  @apply rounded-xl border border-gray-100 shadow-card-hover px-4 py-3 text-sm;
+.theme-pat :focus-visible {
+  outline: 2px solid #4F46E5;
+  outline-offset: 2px;
 }
 
-.toast-success {
-  @apply border-primary-200 bg-primary-50 text-primary-900;
-}
-
-.toast-error {
-  @apply border-red-200 bg-red-50 text-red-900;
-}
-
-.toast-loading {
-  @apply border-medical-200 bg-medical-50 text-medical-900;
-}
-
-/* Modal backdrop */
-.modal-backdrop {
-  @apply fixed inset-0 bg-black/50 backdrop-blur-sm z-50 animate-fade-in;
-}
-
-.modal-content {
-  @apply fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-full max-w-lg rounded-2xl bg-white p-6 shadow-medical-lg animate-scale-in;
-}
-
-/* NFC Animation */
-@keyframes nfc-pulse {
-  0%, 100% {
-    box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.4);
+/* Respect the OS "reduce motion" setting for CSS animations and transitions */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
-  50% {
-    box-shadow: 0 0 0 16px rgba(14, 165, 233, 0);
-  }
-}
-
-.nfc-pulse {
-  animation: nfc-pulse 2s infinite;
-}
-
-/* Loading skeleton */
-.skeleton {
-  @apply animate-pulse bg-gray-200 rounded;
-}
-
-/* File type icons */
-.file-icon {
-  @apply w-12 h-12 rounded-lg flex items-center justify-center text-2xl;
-}
-
-/* Progress ring */
-.progress-ring {
-  transform: rotate(-90deg);
-}
-
-.progress-ring-circle {
-  transition: stroke-dashoffset 0.5s ease-out;
-}
-
-/* Tab styles */
-.tab {
-  @apply relative px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:text-gray-900;
-}
-
-.tab-active {
-  @apply text-medical-600;
-}
-
-.tab-active::after {
-  @apply content-[''] absolute bottom-0 left-0 right-0 h-0.5 bg-medical-600 rounded-full animate-scale-in;
 }

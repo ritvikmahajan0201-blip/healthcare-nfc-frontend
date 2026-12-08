@@ -39,8 +39,8 @@ function SidebarContent({ onNavigate, onSignOut }: { onNavigate?: () => void; on
               onClick={onNavigate}
               aria-current={active ? 'page' : undefined}
               className={cn(
-                'flex items-center gap-4 rounded-xl px-3 py-3 text-sm font-medium transition-colors',
-                active ? 'text-white bg-white/[0.04]' : 'text-doc-muted hover:text-doc-text'
+                'flex items-center gap-4 rounded-xl px-3 py-3 text-[15px] font-medium transition-colors',
+                active ? 'text-white' : 'text-doc-muted hover:text-doc-text'
               )}
             >
               <item.icon className={cn('w-5 h-5', active && 'text-doc-accent')} aria-hidden="true" />
@@ -76,7 +76,7 @@ export function DoctorShell() {
   const regNo = user?.licenseNumber || user?.id.slice(-8).toUpperCase() || '—'
 
   return (
-    <div className="min-h-screen bg-doc-bg font-doc text-doc-text p-0 lg:p-6">
+    <div className="theme-doc min-h-screen bg-doc-bg font-doc text-doc-text p-0 lg:p-6">
       <div className="flex min-h-screen lg:min-h-[calc(100vh-3rem)] bg-doc-bg lg:rounded-shell lg:border lg:border-doc-border overflow-hidden">
         {/* Sidebar: fixed column from lg, drawer below */}
         <aside className="hidden lg:block w-[230px] flex-shrink-0 bg-doc-surface">

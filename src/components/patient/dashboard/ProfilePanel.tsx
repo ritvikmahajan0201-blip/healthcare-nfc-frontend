@@ -53,7 +53,7 @@ function WeekCalendar() {
           return (
             <div
               key={d.toISOString()}
-              className={cn('flex flex-col items-center gap-2 py-2 rounded-full', isToday ? 'bg-pat-primary text-white shadow-soft py-3 -my-1' : 'text-pat-text')}
+              className={cn('flex flex-col items-center gap-2 py-2 rounded-full', isToday ? 'bg-pat-primary text-white shadow-soft py-4 -my-2' : 'text-pat-text')}
               aria-current={isToday ? 'date' : undefined}
             >
               <span className={cn('text-[11px]', isToday ? 'text-white' : 'text-pat-text/70')}>{format(d, 'EEE')}</span>

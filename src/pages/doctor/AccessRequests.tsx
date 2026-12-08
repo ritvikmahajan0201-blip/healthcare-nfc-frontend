@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   Key,
   XCircle,
@@ -47,11 +47,8 @@ export function DoctorAccessRequests() {
     uploadedAt: string
   }>>([])
 
-  useEffect(() => {
-    loadRequests()
-  }, [])
 
-  const loadRequests = async () => {
+  const loadRequests = useCallback(async () => {
     try {
       const response = await doctorApi.getAccessRequests()
       if (response.success && response.data) {
@@ -62,7 +59,11 @@ export function DoctorAccessRequests() {
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [setIsLoading, setOutgoingRequests])
+
+  useEffect(() => {
+    loadRequests()
+  }, [loadRequests])
 
   const filteredRequests = outgoingRequests.filter((request) => {
     if (activeTab === 'all') return true

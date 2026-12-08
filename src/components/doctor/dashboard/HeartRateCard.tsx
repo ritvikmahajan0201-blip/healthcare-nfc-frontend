@@ -4,7 +4,7 @@ import { motion } from 'framer-motion'
 import { ChevronRight } from 'lucide-react'
 import { cn } from '../../../lib/utils'
 import type { HeartRange, PatientVitals } from '../../../lib/mockVitals'
-import { rise } from './motion'
+import { REDUCED, rise, tx } from './motion'
 
 const tabs: { id: HeartRange; label: string }[] = [
   { id: 'day', label: 'Day' },
@@ -14,12 +14,12 @@ const tabs: { id: HeartRange; label: string }[] = [
 ]
 
 // Chart geometry (SVG user units)
-const W = 470
-const H = 230
-const LEFT = 40
-const RIGHT = 10
-const TOP = 14
-const BOTTOM = 196 // x-axis line
+const W = 680
+const H = 300
+const LEFT = 44
+const RIGHT = 12
+const TOP = 16
+const BOTTOM = 262 // x-axis line
 const Y_MIN = 8
 const Y_MAX = 106
 const TICKS = [100, 80, 60, 40, 20]
@@ -64,8 +64,22 @@ export function HeartRateCard({ data }: { data: PatientVitals['heartRate'] }) {
         ))}
       </div>
 
-      <div className="relative mt-4">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label={`Heart rate, average ${avg} bpm`}>
+      <div className="mt-4 -mx-2 px-2 overflow-x-auto">
+      <div className="relative min-w-[520px] sm:min-w-0">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="w-full h-auto rounded-lg"
+          role="img"
+          tabIndex={0}
+          aria-label={`Heart rate, average ${avg} bpm. Use left and right arrow keys to read each bar.`}
+          onKeyDown={(e) => {
+            if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return
+            e.preventDefault()
+            const d = e.key === 'ArrowRight' ? 1 : -1
+            setHover((h) => (h == null ? (d > 0 ? 0 : columns.length - 1) : (h + d + columns.length) % columns.length))
+          }}
+          onBlur={() => setHover(null)}
+        >
           <defs>
             <linearGradient id={gradId} x1={plotL} x2={plotR} y1="0" y2="0" gradientUnits="userSpaceOnUse">
               <stop offset="0" stopColor="#14B8A6" />
@@ -118,9 +132,9 @@ export function HeartRateCard({ data }: { data: PatientVitals['heartRate'] }) {
                     rx={BAR_W / 2}
                     fill={`url(#${gradId})`}
                     opacity={hover == null || hover === i ? 1 : 0.45}
-                    initial={{ scaleY: 0 }}
+                    initial={REDUCED ? false : { scaleY: 0 }}
                     animate={{ scaleY: 1 }}
-                    transition={{ duration: 0.5, delay: 0.15 + i * 0.025, ease: 'easeOut' }}
+                    transition={tx({ duration: 0.5, delay: 0.15 + i * 0.025, ease: 'easeOut' })}
                     style={{ transformBox: 'fill-box', originY: 1 }}
                   />
                   {c.dot != null && (
@@ -131,9 +145,9 @@ export function HeartRateCard({ data }: { data: PatientVitals['heartRate'] }) {
                       height={8}
                       rx={BAR_W / 2}
                       fill={`url(#${gradId})`}
-                      initial={{ opacity: 0 }}
+                      initial={REDUCED ? false : { opacity: 0 }}
                       animate={{ opacity: hover == null || hover === i ? 1 : 0.45 }}
-                      transition={{ delay: 0.5 + i * 0.025 }}
+                      transition={tx({ delay: 0.5 + i * 0.025 })}
                     />
                   )}
                 </g>
@@ -144,6 +158,7 @@ export function HeartRateCard({ data }: { data: PatientVitals['heartRate'] }) {
 
         {hovered && hover != null && (
           <div
+            aria-live="polite"
             className="pointer-events-none absolute -translate-x-1/2 -translate-y-full rounded-lg border border-doc-accent/60 bg-doc-bg px-2.5 py-1.5 text-center"
             style={{ left: `${(x(hover) / W) * 100}%`, top: `${((y(hovered.hi) - 8) / H) * 100}%` }}
             role="tooltip"
@@ -152,6 +167,7 @@ export function HeartRateCard({ data }: { data: PatientVitals['heartRate'] }) {
             <p className="text-xs font-semibold text-white whitespace-nowrap">{hovered.lo}–{hovered.hi} bpm</p>
           </div>
         )}
+      </div>
       </div>
     </motion.section>
   )
