@@ -7,6 +7,34 @@ export default {
   theme: {
     extend: {
       colors: {
+        // Doctor dashboard: dark theme
+        doc: {
+          bg: '#0B1220',
+          surface: '#0F1829',
+          card: '#111C30',
+          cardAlt: '#0A1426',
+          border: '#1E2A40',
+          accent: '#22D3EE',
+          accentStrong: '#14C8D8',
+          gradFrom: '#2DE1E8',
+          gradTo: '#12B5C9',
+          text: '#E6EDF7',
+          muted: '#8A97AD',
+          warn: '#F5A524',
+          control: '#2A3446',
+        },
+        // Patient dashboard: light theme
+        pat: {
+          bg: '#F4F5F9',
+          surface: '#FFFFFF',
+          primary: '#4F46E5',
+          primarySoft: '#EEF0FF',
+          orange: '#F97362',
+          sky: '#38BDF8',
+          text: '#1E1B39',
+          muted: '#9A9AB0',
+          border: '#EEEFF4',
+        },
         primary: {
           50: '#f0fdf4',
           100: '#dcfce7',
@@ -49,6 +77,16 @@ export default {
       fontFamily: {
         sans: ['Inter', 'system-ui', 'sans-serif'],
         display: ['Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+        // Doctor (dark) and patient (light) dashboard themes
+        doc: ['Poppins', 'system-ui', 'sans-serif'],
+        pat: ['Urbanist', 'Poppins', 'system-ui', 'sans-serif'],
+      },
+      borderRadius: {
+        card: '20px',
+        shell: '36px',
+      },
+      backgroundImage: {
+        'doc-accent': 'linear-gradient(135deg, #2DE1E8 0%, #12B5C9 100%)',
       },
       animation: {
         'fade-in': 'fadeIn 0.3s ease-out',
@@ -85,6 +123,9 @@ export default {
         'medical-lg': '0 10px 40px -4px rgba(14, 165, 233, 0.2), 0 4px 16px -4px rgba(14, 165, 233, 0.1)',
         'card': '0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05)',
         'card-hover': '0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 4px 10px -2px rgba(0, 0, 0, 0.05)',
+        // 'card' is already used by every existing card/button, so the new soft shadow is 'soft'
+        'soft': '0 8px 30px rgba(17, 24, 39, 0.06)',
+        'glow': '0 0 24px rgba(34, 211, 238, 0.55)',
       },
     },
   },

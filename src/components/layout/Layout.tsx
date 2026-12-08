@@ -1,7 +1,18 @@
 import { Outlet } from 'react-router-dom'
 import { Header } from './Header'
+import { DoctorShell } from './DoctorShell'
+import { PatientShell } from './PatientShell'
+import { useAuthStore } from '../../stores/authStore'
 
+/** Role-aware app shell: doctors and patients get their themed shells; admins keep the header layout */
 export function Layout() {
+  const role = useAuthStore((s) => s.user?.role)
+  if (role === 'doctor') return <DoctorShell />
+  if (role === 'patient') return <PatientShell />
+  return <AdminLayout />
+}
+
+function AdminLayout() {
   return (
     <div className="min-h-screen bg-gray-50">
       <Header />
