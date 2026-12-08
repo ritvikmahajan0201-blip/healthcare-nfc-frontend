@@ -13,8 +13,9 @@ import { authApi } from '../../lib/api'
 const doctorSchema = z.object({
   name: z.string().trim().min(2, 'Enter your full name').max(100),
   email: z.string().trim().email('Invalid email address'),
-  phone: z.string().trim().regex(/^(\+?[0-9\s-]{7,20})?$/, 'Invalid phone number').optional(),
-  licenseNumber: z.string().trim().regex(/^[A-Za-z0-9/-]{4,20}$/, 'Medical registration number (4-20 letters, digits, / or -)'),
+  phone: z.string().trim().regex(/^(\+?[0-9\s()-]{7,20})?$/, 'Invalid phone number').optional(),
+  // Spaces are dropped (phone keyboards often add them); the rest must be letters, digits, / or -
+  licenseNumber: z.string().transform((v) => v.replace(/\s+/g, '').toUpperCase()).pipe(z.string().regex(/^[A-Z0-9/-]{4,20}$/, 'Medical registration number (4-20 letters, digits, / or -)')),
   hospital: z.string().trim().min(2, 'Enter your hospital or clinic').max(100),
   specialization: z.string().trim().max(100).optional(),
   password: z.string()

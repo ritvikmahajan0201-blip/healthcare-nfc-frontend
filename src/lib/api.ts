@@ -246,7 +246,8 @@ export const authApi = {
   register: (data: { email: string; password: string; name: string; role: 'doctor'; phone?: string; licenseNumber: string; hospital: string; specialization?: string }) =>
     fetchApiWithRetry<ApiResponse<{ pendingVerification: true }>>(
       '/auth/register',
-      { method: 'POST', body: JSON.stringify(sanitizeObject(data)) },
+      // The password is sent exactly as typed: sanitising it would store a different password than the user knows
+      { method: 'POST', body: JSON.stringify({ ...sanitizeObject({ ...data, password: '' }), password: data.password }) },
       false
     ),
 

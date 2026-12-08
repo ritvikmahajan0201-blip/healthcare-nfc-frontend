@@ -203,7 +203,7 @@ app.post('/auth/register', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid email address' });
     }
 
-    if (phone != null && phone !== '' && !/^\+?[0-9\s-]{7,20}$/.test(String(phone))) {
+    if (phone != null && phone !== '' && !/^\+?[0-9\s()-]{7,20}$/.test(String(phone))) {
       return res.status(400).json({ success: false, error: 'Invalid phone number' });
     }
 
@@ -224,7 +224,7 @@ app.post('/auth/register', async (req, res) => {
     // Doctors must give a licence number; an admin verifies it before the account can sign in
     let doctorFields = {};
     if (role === 'doctor') {
-      const licenseNumber = typeof req.body.licenseNumber === 'string' ? req.body.licenseNumber.trim().toUpperCase() : '';
+      const licenseNumber = typeof req.body.licenseNumber === 'string' ? req.body.licenseNumber.replace(/\s+/g, '').toUpperCase() : '';
       const clean = v => (typeof v === 'string' ? v.trim().slice(0, 100) : '');
       const specialization = clean(req.body.specialization);
       const hospital = clean(req.body.hospital);
