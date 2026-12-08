@@ -26,8 +26,10 @@ function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/screening" element={<ScreeningPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
 
-        <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
+        {/* Patient & Doctor Routes */}
+        <Route element={<ProtectedRoute allowedRoles={['patient', 'doctor']}><Layout /></ProtectedRoute>}>
           {/* Patient Routes */}
           <Route path="/dashboard" element={<PatientDashboard />} />
           <Route path="/files" element={<PatientFiles />} />
@@ -41,12 +43,19 @@ function App() {
           <Route path="/doctor/history" element={<DoctorHistory />} />
           <Route path="/doctor/diagnostic" element={<DoctorDiagnostic />} />
           <Route path="/doctor/emergency" element={<DoctorEmergency />} />
+        </Route>
 
-          {/* Admin Routes */}
+        {/* Admin Routes - Separate protection */}
+        <Route element={<ProtectedRoute allowedRoles={['admin']}><Layout /></ProtectedRoute>}>
           <Route path="/admin/dashboard" element={<AdminDashboard />} />
           <Route path="/admin/users" element={<AdminUsers />} />
           <Route path="/admin/screening" element={<AdminScreening />} />
           <Route path="/admin/audit-logs" element={<AdminAuditLogs />} />
+        </Route>
+
+        {/* Security settings: every signed-in role */}
+        <Route element={<ProtectedRoute allowedRoles={['patient', 'doctor', 'admin']}><Layout /></ProtectedRoute>}>
+          <Route path="/settings" element={<SettingsPage />} />
         </Route>
 
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -59,5 +68,7 @@ function App() {
 
 // Lazy load ScreeningPage to avoid circular imports
 import { ScreeningPage } from './pages/auth/ScreeningPage'
+import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage'
+import { SettingsPage } from './pages/Settings'
 
 export default App

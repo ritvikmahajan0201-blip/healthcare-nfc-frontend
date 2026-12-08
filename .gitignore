@@ -32,3 +32,16 @@ coverage/
 # Misc
 *.tgz
 .cache/
+# Secrets & credentials
+.env.production
+.env.development
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+!.env.example
+
+# Build caches
+*.tsbuildinfo

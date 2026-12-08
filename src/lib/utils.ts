@@ -195,3 +195,17 @@ export function parseJwt(token: string): Record<string, unknown> | null {
     return null
   }
 }
+/**
+ * Open a URL in a new tab only if it is http(s) or same-origin, with no opener/referrer.
+ * Blocks javascript:/data: URLs and reverse-tabnabbing.
+ */
+export function openSafeUrl(url: string | undefined | null): void {
+  if (!url) return
+  try {
+    const parsed = new URL(url, window.location.origin)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return
+    window.open(parsed.href, '_blank', 'noopener,noreferrer')
+  } catch {
+    // malformed URL - ignore
+  }
+}

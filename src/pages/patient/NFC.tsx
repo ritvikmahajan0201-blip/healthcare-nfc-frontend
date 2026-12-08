@@ -1,113 +1,107 @@
-import { useState, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import QRCode from 'qrcode'
+import toast from 'react-hot-toast'
 import {
-  Wifi,
-  Shield,
-  Lock,
-  Unlock,
-  RefreshCw,
-  QrCode,
-  Download,
-  Copy,
-  Check,
-  AlertTriangle,
-  Info,
-  Settings,
-  Bell,
-  Calendar,
+  Wifi, Lock, Unlock, RefreshCw, QrCode, Copy, Eye, EyeOff, Nfc, ShieldCheck, FileText, Info,
 } from 'lucide-react'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/Card'
 import { Button } from '../../components/ui/Button'
 import { Badge } from '../../components/ui/Badge'
-import { Modal } from '../../components/ui/Modal'
-import { useAuthStore } from '../../stores/authStore'
+import { Modal, ConfirmDialog } from '../../components/ui/Modal'
+import { VirtualCard } from '../../components/medical/VirtualCard'
+import { UploadReportForm } from '../../components/medical/UploadReportForm'
 import { patientApi } from '../../lib/api'
-import { formatDateTime, copyToClipboard } from '../../lib/utils'
-import { cn } from '../../lib/utils'
-import toast from 'react-hot-toast'
+import { isWebNfcSupported, writeCardToTag } from '../../lib/nfc'
+import { copyToClipboard, formatDateTime, formatFileSize } from '../../lib/utils'
+import { useBodyParts } from '../../hooks/useBodyParts'
+import type { MedicalFile, NFCCardInfo } from '../../types'
 
 export function PatientNFC() {
-  const { user, patientProfile } = useAuthStore()
-  const [nfcInfo, setNfcInfo] = useState<{
-    nfcCardId: string
-    isActive: boolean
-    lastScanned?: string
-    scanCount: number
-    expiresAt?: string
-  } | null>(null)
+  const [card, setCard] = useState<NFCCardInfo | null>(null)
+  const [tapUploads, setTapUploads] = useState<MedicalFile[]>([])
   const [isLoading, setIsLoading] = useState(true)
-  const [isActivating, setIsActivating] = useState(false)
-  const [showQrModal, setShowQrModal] = useState(false)
-  const [copiedId, setCopiedId] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [revealId, setRevealId] = useState(false)
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [qrOpen, setQrOpen] = useState(false)
+  const [qrUrl, setQrUrl] = useState<string | null>(null)
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false)
+  const [writing, setWriting] = useState(false)
+  const writeAbort = useRef<AbortController | null>(null)
+  const { nameOf } = useBodyParts()
+  const nfcSupported = isWebNfcSupported()
 
-  useEffect(() => {
-    loadNFCInfo()
-  }, [])
-
-  const loadNFCInfo = async () => {
+  const load = useCallback(async () => {
     try {
-      const response = await patientApi.getNFCInfo()
-      if (response.success && response.data) {
-        setNfcInfo({
-          nfcCardId: response.data.nfcCardId,
-          isActive: response.data.isActive,
-          lastScanned: '2024-01-15T10:30:00Z',
-          scanCount: 12,
-          expiresAt: '2025-01-15T00:00:00Z',
-        })
-      }
-    } catch (error) {
-      toast.error('Failed to load NFC card info')
+      const [cardRes, filesRes] = await Promise.all([patientApi.getNFCInfo(), patientApi.getFiles()])
+      if (cardRes.data) setCard(cardRes.data)
+      if (filesRes.data) setTapUploads(filesRes.data.data.filter((f) => f.source === 'nfc_tap').slice(0, 5))
+    } catch {
+      toast.error('Failed to load your card')
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [])
 
-  const handleActivate = async () => {
-    setIsActivating(true)
+  useEffect(() => {
+    load()
+    return () => writeAbort.current?.abort()
+  }, [load])
+
+  // QR is generated locally; the card ID is never sent to a third-party service
+  useEffect(() => {
+    if (!qrOpen || !card) return
+    QRCode.toDataURL(card.nfcCardId, { margin: 1, width: 240 }).then(setQrUrl, () => setQrUrl(null))
+  }, [qrOpen, card])
+
+  const setActive = async (active: boolean) => {
+    setBusy(true)
     try {
-      await patientApi.activateNFC()
-      setNfcInfo(prev => prev ? { ...prev, isActive: true } : null)
-      toast.success('NFC card activated successfully')
-    } catch (error) {
-      toast.error('Failed to activate NFC card')
+      const res = active ? await patientApi.activateNFC() : await patientApi.deactivateNFC()
+      if (res.data) setCard(res.data)
+      toast.success(active ? 'Card activated' : 'Card deactivated. Doctors can no longer scan it.')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not update card')
     } finally {
-      setIsActivating(false)
+      setBusy(false)
     }
   }
 
-  const handleDeactivate = async () => {
-    setIsActivating(true)
+  const regenerate = async () => {
+    setBusy(true)
     try {
-      await patientApi.deactivateNFC()
-      setNfcInfo(prev => prev ? { ...prev, isActive: false } : null)
-      toast.success('NFC card deactivated')
-    } catch (error) {
-      toast.error('Failed to deactivate NFC card')
+      const res = await patientApi.regenerateNFC()
+      if (res.data) setCard(res.data)
+      toast.success('New card issued. Re-write it to your wristband.')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not issue a new card')
     } finally {
-      setIsActivating(false)
+      setBusy(false)
+      setConfirmRegenerate(false)
     }
   }
 
-  const handleCopyId = async () => {
-    if (nfcInfo) {
-      await copyToClipboard(nfcInfo.nfcCardId)
-      setCopiedId(true)
-      toast.success('NFC Card ID copied to clipboard')
-      setTimeout(() => setCopiedId(false), 2000)
+  const writeToWristband = async () => {
+    if (!card) return
+    writeAbort.current?.abort()
+    const ctrl = new AbortController()
+    writeAbort.current = ctrl
+    setWriting(true)
+    toast('Hold your NFC wristband or tag against the back of your phone', { icon: '📶', duration: 6000 })
+    try {
+      await writeCardToTag(card.nfcCardId, ctrl.signal)
+      toast.success('Card written to your wristband')
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') toast.error((e as Error).message || 'Could not write to the tag')
+    } finally {
+      setWriting(false)
     }
   }
 
-  if (isLoading) {
+  if (isLoading || !card) {
     return (
       <div className="space-y-6 animate-in">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {[...Array(3)].map((_, i) => (
-            <Card key={i} className="p-6 animate-pulse">
-              <div className="h-8 w-1/4 bg-gray-200 rounded mb-4" />
-              <div className="h-12 w-1/2 bg-gray-200 rounded" />
-            </Card>
-          ))}
-        </div>
+        <Card className="p-6 animate-pulse"><div className="h-48 bg-gray-200 rounded-2xl max-w-sm" /></Card>
       </div>
     )
   }
@@ -116,229 +110,159 @@ export function PatientNFC() {
     <div className="space-y-6 animate-in">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-display font-bold text-gray-900">NFC Card</h1>
-          <p className="text-gray-600 mt-1">Manage your NFC wristband for secure healthcare access</p>
+          <h1 className="text-2xl font-display font-bold text-gray-900">My NFC Card</h1>
+          <p className="text-gray-600 mt-1">Tap your card to add reports. Doctors scan it to ask for access, and nothing is shared until you approve.</p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" leftIcon={<QrCode className="w-4 h-4" />} onClick={() => setShowQrModal(true)}>
-            Show QR Code
-          </Button>
-          <Button variant="secondary" leftIcon={<Settings className="w-4 h-4" />}>
-            Settings
-          </Button>
-        </div>
+        <Button variant="secondary" leftIcon={<QrCode className="w-4 h-4" />} onClick={() => setQrOpen(true)} disabled={!card.isActive}>
+          Show QR code
+        </Button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <Card className="md:col-span-2 p-6">
-          <div className="flex items-start justify-between">
-            <div className="flex items-center gap-4">
-              <div className={cn(
-                'w-16 h-16 rounded-2xl flex items-center justify-center',
-                nfcInfo?.isActive ? 'bg-primary-100' : 'bg-gray-100'
-              )}>
-                <Wifi className={cn('w-8 h-8', nfcInfo?.isActive ? 'text-primary-600' : 'text-gray-400')} />
-              </div>
-              <div>
-                <div className="flex items-center gap-3">
-                  <h2 className="text-xl font-display font-bold text-gray-900">NFC Wristband</h2>
-                  <Badge variant={nfcInfo?.isActive ? 'success' : 'gray'} dot>
-                    {nfcInfo?.isActive ? 'Active' : 'Inactive'}
-                  </Badge>
-                </div>
-                <p className="text-gray-500 mt-1">Tap your wristband on any compatible device to share access</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              {nfcInfo?.isActive ? (
-                <Button variant="danger" onClick={handleDeactivate} loading={isActivating} leftIcon={<Lock className="w-4 h-4" />}>
-                  Deactivate
-                </Button>
-              ) : (
-                <Button variant="success" onClick={handleActivate} loading={isActivating} leftIcon={<Unlock className="w-4 h-4" />}>
-                  Activate
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+        <Card className="lg:col-span-3 p-6">
+          <div className="flex flex-col items-center gap-5">
+            <VirtualCard
+              cardId={card.nfcCardId}
+              holderName={card.holderName}
+              isActive={card.isActive}
+              revealId={revealId}
+              onTap={() => setUploadOpen(true)}
+            />
+            <p className="text-sm text-gray-500 text-center">
+              {card.isActive ? 'Tap the card to upload a medical report to your secure record.' : 'Activate your card to use it.'}
+            </p>
+
+            <div className="w-full flex flex-wrap justify-center gap-2">
+              <Button variant="secondary" size="sm" leftIcon={revealId ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />} onClick={() => setRevealId(!revealId)}>
+                {revealId ? 'Hide ID' : 'Show full ID'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                leftIcon={<Copy className="w-4 h-4" />}
+                onClick={async () => {
+                  await copyToClipboard(card.nfcCardId)
+                  toast.success('Card ID copied')
+                }}
+              >
+                Copy ID
+              </Button>
+              {nfcSupported && (
+                <Button variant="secondary" size="sm" leftIcon={<Nfc className="w-4 h-4" />} onClick={writeToWristband} loading={writing} disabled={!card.isActive}>
+                  Write to wristband
                 </Button>
               )}
             </div>
+            {!nfcSupported && (
+              <p className="flex items-center gap-1.5 text-xs text-gray-500">
+                <Info className="w-3.5 h-3.5" /> Writing to a physical wristband needs Chrome on an Android phone with NFC.
+              </p>
+            )}
           </div>
+        </Card>
 
-          <div className="mt-6 p-4 bg-gray-50 rounded-xl">
-            <h3 className="font-medium text-gray-900 mb-4">Card Information</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="text-xs font-medium text-gray-500 uppercase tracking-wider">NFC Card ID</label>
-                <div className="flex items-center gap-2 mt-1">
-                  <code className="font-mono text-sm text-gray-900 bg-white px-3 py-2 rounded-lg border flex-1">
-                    {nfcInfo?.nfcCardId || 'NFC-XXXX-XXXX-XXXX'}
-                  </code>
-                  <Button variant="ghost" size="sm" onClick={handleCopyId} aria-label="Copy NFC Card ID">
-                    {copiedId ? <Check className="w-4 h-4 text-primary-600" /> : <Copy className="w-4 h-4" />}
-                  </Button>
+        <div className="lg:col-span-2 space-y-6">
+          <Card className="p-6">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className={card.isActive ? 'w-10 h-10 rounded-xl bg-green-100 flex items-center justify-center' : 'w-10 h-10 rounded-xl bg-gray-100 flex items-center justify-center'}>
+                  {card.isActive ? <Unlock className="w-5 h-5 text-green-600" /> : <Lock className="w-5 h-5 text-gray-500" />}
+                </div>
+                <div>
+                  <p className="font-medium text-gray-900">Card status</p>
+                  <p className="text-sm text-gray-500">{card.lastTappedAt ? `Last tapped ${formatDateTime(card.lastTappedAt)}` : 'Not tapped yet'}</p>
                 </div>
               </div>
-              <div>
-                <label className="text-xs font-medium text-gray-500 uppercase tracking-wider">Last Scanned</label>
-                <p className="text-sm text-gray-900 mt-1 font-mono">
-                  {nfcInfo?.lastScanned ? formatDateTime(nfcInfo.lastScanned) : 'Never'}
-                </p>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-gray-500 uppercase tracking-wider">Total Scans</label>
-                <p className="text-sm text-gray-900 mt-1 font-mono">{nfcInfo?.scanCount || 0}</p>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-gray-500 uppercase tracking-wider">Expires</label>
-                <p className="text-sm text-gray-900 mt-1 font-mono">
-                  {nfcInfo?.expiresAt ? formatDateTime(nfcInfo.expiresAt) : 'Never'}
-                </p>
+              <Badge variant={card.isActive ? 'success' : 'gray'} dot>{card.isActive ? 'Active' : 'Deactivated'}</Badge>
+            </div>
+            <div className="mt-4 flex flex-col gap-2">
+              {card.isActive ? (
+                <Button variant="secondary" onClick={() => setActive(false)} loading={busy} leftIcon={<Lock className="w-4 h-4" />}>
+                  Deactivate (lost wristband)
+                </Button>
+              ) : (
+                <Button onClick={() => setActive(true)} loading={busy} leftIcon={<Unlock className="w-4 h-4" />}>Activate card</Button>
+              )}
+              <Button variant="ghost" onClick={() => setConfirmRegenerate(true)} disabled={busy} leftIcon={<RefreshCw className="w-4 h-4" />}>
+                Issue a new card ID
+              </Button>
+            </div>
+          </Card>
+
+          <Card className="p-6">
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="w-5 h-5 text-medical-600 mt-0.5 flex-shrink-0" />
+              <div className="text-sm text-gray-600 space-y-1.5">
+                <p className="font-medium text-gray-900">How sharing works</p>
+                <p>1. A doctor scans your card and asks for specific body parts, or for your full record in an emergency.</p>
+                <p>2. You get a request and approve it with a one-time code, or decline it.</p>
+                <p>3. The doctor sees only what you approved, for a limited time. You can revoke it at any time.</p>
               </div>
             </div>
-          </div>
-        </Card>
-
-        <Card className="p-6">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="w-5 h-5 text-medical-600" />
-              Security Features
-            </CardTitle>
-            <CardDescription>Your data is protected by multiple layers</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <SecurityFeature icon={Lock} title="End-to-End Encryption" description="All data encrypted in transit and at rest" />
-            <SecurityFeature icon={Shield} title="Two-Factor Authentication" description="OTP required for every access request" />
-            <SecurityFeature icon={Bell} title="Real-time Notifications" description="Instant alerts for every scan attempt" />
-            <SecurityFeature icon={Calendar} title="Auto-Expiry" description="Access requests expire after 24 hours" />
-            <SecurityFeature icon={RefreshCw} title="Revokable Access" description="Revoke access anytime from dashboard" />
-            <SecurityFeature icon={AlertTriangle} title="Audit Trail" description="Complete log of all access events" />
-          </CardContent>
-        </Card>
+          </Card>
+        </div>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Info className="w-5 h-5 text-medical-600" />
-            How It Works
-          </CardTitle>
-          <CardDescription>Simple 3-step process for secure healthcare data sharing</CardDescription>
+          <CardTitle>Added by card tap</CardTitle>
+          <CardDescription>Your most recent reports uploaded by tapping the card</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <Step number={1} icon={Wifi} title="Doctor Scans" description="Doctor taps NFC reader with your wristband" />
-            <Step number={2} icon={Bell} title="You Approve" description="Receive OTP on phone/email to approve access" />
-            <Step number={3} icon={Shield} title="Access Granted" description="Doctor views approved files for limited time" />
-          </div>
+          {tapUploads.length === 0 ? (
+            <div className="text-center py-8">
+              <Wifi className="mx-auto w-10 h-10 text-gray-300 mb-3" />
+              <p className="text-gray-500">Nothing yet. Tap your card above to add a report.</p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-gray-100">
+              {tapUploads.map((f) => (
+                <li key={f.id} className="flex items-center gap-3 py-3">
+                  <FileText className="w-5 h-5 text-gray-400 flex-shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium text-gray-900 truncate">{f.name}</p>
+                    <p className="text-xs text-gray-500">{formatFileSize(f.size)} • {formatDateTime(f.uploadedAt)}</p>
+                  </div>
+                  <div className="hidden sm:flex flex-wrap gap-1 justify-end">
+                    {(f.bodyParts ?? []).map((b) => <Badge key={b} variant="medical" size="sm">{nameOf(b)}</Badge>)}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </CardContent>
       </Card>
 
-      <Card className="bg-medical-50 border-medical-100">
-        <CardContent className="pt-6">
-          <div className="flex items-start gap-4">
-            <div className="w-10 h-10 rounded-lg bg-medical-100 flex items-center justify-center flex-shrink-0">
-              <AlertTriangle className="w-5 h-5 text-medical-600" />
-            </div>
-            <div className="flex-1">
-              <h3 className="font-medium text-medical-900">Important Security Notes</h3>
-              <ul className="mt-2 space-y-1 text-sm text-medical-700">
-                <li className="flex items-center gap-2">• Never share your NFC Card ID or OTP with anyone</li>
-                <li className="flex items-center gap-2">• Always verify the doctor's identity before approving</li>
-                <li className="flex items-center gap-2">• Deactivate card immediately if wristband is lost</li>
-                <li className="flex items-center gap-2">• Access expires automatically after 24 hours</li>
-                <li className="flex items-center gap-2">• You can revoke access anytime from the dashboard</li>
-              </ul>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      <Modal isOpen={uploadOpen} onClose={() => setUploadOpen(false)} title="Card tapped: upload a report" size="lg">
+        <UploadReportForm
+          source="nfc_tap"
+          onCancel={() => setUploadOpen(false)}
+          onUploaded={(f) => {
+            setUploadOpen(false)
+            setTapUploads((prev) => [f, ...prev].slice(0, 5))
+            setCard((c) => (c ? { ...c, lastTappedAt: f.uploadedAt } : c))
+          }}
+        />
+      </Modal>
 
-      <QRCodeModal
-        isOpen={showQrModal}
-        onClose={() => setShowQrModal(false)}
-        nfcCardId={nfcInfo?.nfcCardId || 'NFC-XXXX-XXXX-XXXX'}
-        patientName={patientProfile?.name || user?.name || 'Patient'}
+      <Modal isOpen={qrOpen} onClose={() => setQrOpen(false)} title="Card QR code" description="For doctors without an NFC reader">
+        <div className="flex flex-col items-center gap-3">
+          {qrUrl ? <img src={qrUrl} alt="QR code of your card ID" width={240} height={240} className="rounded-lg border border-gray-200" /> : <div className="w-60 h-60 bg-gray-100 rounded-lg animate-pulse" />}
+          <p className="text-sm text-gray-500 text-center">Showing this code lets a doctor send you an access request. They still cannot see anything until you approve.</p>
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        isOpen={confirmRegenerate}
+        onClose={() => setConfirmRegenerate(false)}
+        onConfirm={regenerate}
+        title="Issue a new card ID?"
+        message="Your current wristband and QR code will stop working immediately. You will need to write the new ID to your wristband."
+        confirmText="Issue new card"
+        variant="danger"
+        loading={busy}
       />
+
     </div>
-  )
-}
-
-function SecurityFeature({ icon: Icon, title, description }: { icon: React.ComponentType<{ className?: string }>; title: string; description: string }) {
-  return (
-    <div className="flex items-start gap-3">
-      <div className="w-8 h-8 rounded-lg bg-medical-100 flex items-center justify-center flex-shrink-0">
-        <Icon className="w-4 h-4 text-medical-600" />
-      </div>
-      <div>
-        <h4 className="font-medium text-gray-900">{title}</h4>
-        <p className="text-sm text-gray-500">{description}</p>
-      </div>
-    </div>
-  )
-}
-
-function Step({ number, icon: Icon, title, description }: { number: number; icon: React.ComponentType<{ className?: string }>; title: string; description: string }) {
-  return (
-    <div className="text-center">
-      <div className="relative mb-4">
-        <div className="w-16 h-16 rounded-full bg-medical-100 flex items-center justify-center mx-auto">
-          <Icon className="w-7 h-7 text-medical-600" />
-        </div>
-        <div className="absolute -top-2 -right-2 w-8 h-8 rounded-full bg-medical-600 text-white font-bold text-lg flex items-center justify-center">
-          {number}
-        </div>
-      </div>
-      <h3 className="font-semibold text-gray-900">{title}</h3>
-      <p className="text-sm text-gray-500 mt-1">{description}</p>
-    </div>
-  )
-}
-
-interface QRCodeModalProps {
-  isOpen: boolean
-  onClose: () => void
-  nfcCardId: string
-  patientName: string
-}
-
-function QRCodeModal({ isOpen, onClose, nfcCardId, patientName }: QRCodeModalProps) {
-  const qrData = JSON.stringify({
-    type: 'healthnfc',
-    cardId: nfcCardId,
-    name: patientName,
-    timestamp: Date.now(),
-  })
-
-  return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title="QR Code for NFC Card"
-      description="Scan this QR code with a compatible NFC reader app"
-      size="md"
-    >
-      <div className="text-center space-y-4">
-        <div className="w-64 h-64 mx-auto bg-white p-4 rounded-lg border">
-          <div className="w-full h-full bg-gray-100 rounded flex items-center justify-center">
-            <div className="text-center p-4">
-              <Wifi className="w-12 h-12 text-medical-600 mx-auto mb-2" />
-              <p className="text-xs text-gray-500 font-mono">QR Code Placeholder</p>
-              <p className="text-xs text-gray-400 mt-1">Integrate with QR library</p>
-            </div>
-          </div>
-        </div>
-        <div className="space-y-2 text-sm">
-          <p className="font-medium text-gray-900">{patientName}</p>
-          <p className="font-mono text-gray-500 truncate max-w-xs mx-auto">{nfcCardId}</p>
-        </div>
-        <div className="flex gap-3">
-          <Button variant="secondary" className="flex-1" leftIcon={<Download className="w-4 h-4" />}>
-            Download QR
-          </Button>
-          <Button variant="primary" className="flex-1" leftIcon={<Copy className="w-4 h-4" />} onClick={() => copyToClipboard(qrData)}>
-            Copy Data
-          </Button>
-        </div>
-      </div>
-    </Modal>
   )
 }

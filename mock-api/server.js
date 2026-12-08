@@ -3,152 +3,142 @@ const cors = require('cors');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 
+const crypto = require('crypto');
+const { createVault } = require('./lib/vault');
+const totp = require('./lib/totp');
+
 const app = express();
-const PORT = 3001;
-const JWT_SECRET = 'healthcare-nfc-secret-key-change-in-production';
-const JWT_REFRESH_SECRET = 'healthcare-nfc-refresh-secret-change-in-production';
+const PORT = Number(process.env.PORT) || 3001;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+// Secrets come from the environment. In development a random per-process secret
+// is generated (tokens are invalidated on restart); production refuses to start without them.
+function requireSecret(name) {
+  const value = process.env[name];
+  if (value && value.length >= 32) return value;
+  if (IS_PROD) {
+    console.error(`FATAL: ${name} must be set (>= 32 chars) in production`);
+    process.exit(1);
+  }
+  return crypto.randomBytes(48).toString('hex');
+}
+const JWT_SECRET = requireSecret('JWT_SECRET');
+const JWT_REFRESH_SECRET = requireSecret('JWT_REFRESH_SECRET');
+
+const ALLOWED_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:5173,http://localhost:5188')
+  .split(',').map(s => s.trim()).filter(Boolean);
+
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Security headers (helmet-equivalent subset for a JSON API)
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+    'Cross-Origin-Resource-Policy': 'same-site',
+    'Cache-Control': 'no-store',
+  });
+  if (IS_PROD) res.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+  next();
+});
 
 app.use(cors({
-  origin: 'http://localhost:5173',
+  origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.includes(origin)),
   credentials: true
 }));
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
+// Express 5 leaves req.body undefined when there is no JSON body
+app.use((req, res, next) => { if (req.body == null) req.body = {}; next(); });
+
+// Simple fixed-window in-memory rate limiter (use Redis-backed limiter when scaled out)
+function rateLimit({ windowMs, max, keyFn = req => req.ip, message = 'Too many requests, please try again later' }) {
+  const hits = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of hits) if (v.reset <= now) hits.delete(k);
+  }, windowMs).unref();
+  return (req, res, next) => {
+    const now = Date.now();
+    const key = keyFn(req);
+    let entry = hits.get(key);
+    if (!entry || entry.reset <= now) {
+      entry = { count: 0, reset: now + windowMs };
+      hits.set(key, entry);
+    }
+    entry.count++;
+    res.set('RateLimit-Remaining', String(Math.max(0, max - entry.count)));
+    if (entry.count > max) {
+      res.set('Retry-After', String(Math.ceil((entry.reset - now) / 1000)));
+      return res.status(429).json({ success: false, error: message });
+    }
+    next();
+  };
+}
+const apiLimiter = rateLimit({ windowMs: 60_000, max: 300 });
+const authLimiter = rateLimit({ windowMs: 15 * 60_000, max: 20 });
+const loginAccountLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  max: 5,
+  keyFn: req => `acct:${String(req.body?.email || '').toLowerCase()}`,
+  message: 'Too many login attempts for this account. Try again in 15 minutes.',
+});
+app.use(apiLimiter);
+app.use('/auth/login', authLimiter);
+app.use('/auth/register', authLimiter);
+app.use('/auth/refresh', authLimiter);
+
+// Refresh token lives only in an HttpOnly cookie scoped to /auth: JavaScript (and XSS) cannot read it.
+// SameSite=Strict blocks cross-site requests from sending it (CSRF).
+const REFRESH_COOKIE = 'hnfc_rt';
+const REFRESH_MAX_AGE_S = 7 * 24 * 60 * 60;
+function parseCookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+function cookieAttrs(maxAge) {
+  return ['HttpOnly', 'SameSite=Strict', 'Path=/auth', IS_PROD ? 'Secure' : null, maxAge != null ? `Max-Age=${maxAge}` : null]
+    .filter(Boolean).join('; ');
+}
+function setRefreshCookie(res, token, persistent) {
+  // persistent ('remember me') survives browser restarts; otherwise it is a session cookie
+  res.append('Set-Cookie', `${REFRESH_COOKIE}=${encodeURIComponent(token)}; ${cookieAttrs(persistent ? REFRESH_MAX_AGE_S : null)}`);
+}
+function clearRefreshCookie(res) {
+  res.append('Set-Cookie', `${REFRESH_COOKIE}=; ${cookieAttrs(0)}`);
+}
+
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 12);
+// Unguessable NFC card IDs: NFC-XXXX-XXXX-XXXX (48 bits of CSPRNG output)
+const newNfcCardId = () => `NFC-${crypto.randomBytes(6).toString('hex').toUpperCase().match(/.{4}/g).join('-')}`;
+// Explicit allow-list: never serialize password hashes, MFA secrets or backup codes
+// Only 'active' accounts may hold sessions; 'pending_verification' doctors wait for an admin
+const isActive = u => !u.status || u.status === 'active';
+function publicUser(u) {
+  return {
+    id: u.id, name: u.name, email: u.email, phone: u.phone ?? null, role: u.role,
+    nfcCardId: u.nfcCardId ?? null, avatar: u.avatar ?? null, status: u.status || 'active',
+    mfaEnabled: !!u.mfaEnabled, createdAt: u.createdAt, updatedAt: u.updatedAt,
+    ...(u.role === 'doctor' ? { licenseNumber: u.licenseNumber ?? null, specialization: u.specialization ?? null, hospital: u.hospital ?? null } : {}),
+  };
+}
+function parsePaging(page, limit) {
+  const pg = Math.max(1, parseInt(page, 10) || 1);
+  const lim = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+  return { page: pg, limit: lim };
+}
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
 
 // In-memory storage (replace with database in production)
 const users = [];
 const refreshTokens = [];
-const screeningRequests = [];
-const diagnosticReports = [];
-const emergencyAccessRequests = [];
 const auditLogs = [];
-const captchaChallenges = [];
-
-// Mock data for diagnostic reports
-const mockDiagnosticReports = [
-  {
-    id: 'diag_1',
-    patientId: 'pat_1',
-    fileId: 'file_1',
-    bodyPartId: 'heart',
-    bodySystem: 'cardiovascular',
-    title: 'Echocardiogram Report',
-    findings: 'Normal left ventricular size and function. EF 60%. No wall motion abnormalities. Mild mitral valve regurgitation.',
-    impression: 'Normal echocardiogram with trace mitral regurgitation',
-    recommendations: ['Annual follow-up', 'Monitor blood pressure'],
-    severity: 'normal',
-    status: 'final',
-    diagnosedAt: '2024-01-15T10:30:00Z',
-    diagnosedBy: 'doc_1',
-    verifiedBy: 'doc_1',
-    verifiedAt: '2024-01-15T11:00:00Z',
-    images: [
-      { id: 'img_1', url: '/mock-files/echo_heart.jpg', thumbnailUrl: '/mock-files/echo_heart_thumb.jpg', type: 'ultrasound', bodyPart: 'Heart', view: 'Apical 4-chamber' },
-      { id: 'img_2', url: '/mock-files/echo_heart2.jpg', thumbnailUrl: '/mock-files/echo_heart2_thumb.jpg', type: 'ultrasound', bodyPart: 'Heart', view: 'Parasternal long axis' }
-    ],
-    measurements: [
-      { name: 'LVEF', value: 60, unit: '%', referenceRange: { min: 55, max: 70 }, status: 'normal' },
-      { name: 'LVEDD', value: 4.8, unit: 'cm', referenceRange: { min: 3.9, max: 5.3 }, status: 'normal' }
-    ],
-    tags: ['cardiology', 'echocardiogram', 'heart'],
-    aiAnalysis: {
-      modelVersion: 'CardioAI-v2.1',
-      analyzedAt: '2024-01-15T10:35:00Z',
-      findings: [
-        { condition: 'Normal cardiac function', probability: 0.95, severity: 'low', description: 'All parameters within normal limits', recommendedAction: 'Routine follow-up' }
-      ],
-      confidence: 0.95,
-      flaggedForReview: false
-    }
-  },
-  {
-    id: 'diag_2',
-    patientId: 'pat_1',
-    fileId: 'file_2',
-    bodyPartId: 'chest',
-    bodySystem: 'respiratory',
-    title: 'Chest CT Scan',
-    findings: 'Small 4mm pulmonary nodule in right upper lobe. No mediastinal lymphadenopathy. Clear lung fields otherwise.',
-    impression: 'Small indeterminate pulmonary nodule - recommend follow-up CT in 6 months',
-    recommendations: ['Follow-up CT in 6 months', 'Smoking cessation counseling'],
-    severity: 'mild',
-    status: 'final',
-    diagnosedAt: '2024-01-10T14:22:00Z',
-    diagnosedBy: 'doc_2',
-    verifiedBy: 'doc_2',
-    verifiedAt: '2024-01-10T15:00:00Z',
-    images: [
-      { id: 'img_3', url: '/mock-files/ct_chest.jpg', thumbnailUrl: '/mock-files/ct_chest_thumb.jpg', type: 'ct', bodyPart: 'Chest', view: 'Axial' },
-      { id: 'img_4', url: '/mock-files/ct_chest2.jpg', thumbnailUrl: '/mock-files/ct_chest2_thumb.jpg', type: 'ct', bodyPart: 'Chest', view: 'Coronal' }
-    ],
-    measurements: [
-      { name: 'Nodule size', value: 4, unit: 'mm', referenceRange: { min: 0, max: 5 }, status: 'normal' }
-    ],
-    tags: ['radiology', 'chest', 'pulmonology'],
-    aiAnalysis: {
-      modelVersion: 'RadAI-v3.0',
-      analyzedAt: '2024-01-10T14:25:00Z',
-      findings: [
-        { condition: 'Benign pulmonary nodule', probability: 0.82, severity: 'low', description: 'Low probability of malignancy based on size and characteristics', recommendedAction: 'Surveillance CT in 6 months' }
-      ],
-      confidence: 0.82,
-      flaggedForReview: false
-    }
-  },
-  {
-    id: 'diag_3',
-    patientId: 'pat_1',
-    fileId: 'file_3',
-    bodyPartId: 'brain',
-    bodySystem: 'neurological',
-    title: 'Brain MRI - Routine',
-    findings: 'Normal brain parenchyma. No acute infarct, hemorrhage, or mass lesion. Ventricles normal in size and configuration.',
-    impression: 'Normal brain MRI',
-    recommendations: ['No further imaging needed'],
-    severity: 'normal',
-    status: 'final',
-    diagnosedAt: '2024-01-05T09:15:00Z',
-    diagnosedBy: 'doc_3',
-    images: [
-      { id: 'img_5', url: '/mock-files/mri_brain.jpg', thumbnailUrl: '/mock-files/mri_brain_thumb.jpg', type: 'mri', bodyPart: 'Brain', view: 'Axial T2' },
-      { id: 'img_6', url: '/mock-files/mri_brain2.jpg', thumbnailUrl: '/mock-files/mri_brain2_thumb.jpg', type: 'mri', bodyPart: 'Brain', view: 'Sagittal T1' }
-    ],
-    tags: ['neurology', 'mri', 'brain'],
-    aiAnalysis: {
-      modelVersion: 'NeuroAI-v1.5',
-      analyzedAt: '2024-01-05T09:20:00Z',
-      findings: [
-        { condition: 'Normal neuroanatomy', probability: 0.98, severity: 'low', description: 'No abnormal findings detected', recommendedAction: 'None' }
-      ],
-      confidence: 0.98,
-      flaggedForReview: false
-    }
-  }
-];
-
-const mockBodyParts = [
-  { id: 'heart', name: 'Heart', category: 'cardiovascular', icon: 'heart', description: 'Cardiac system including chambers, valves, vessels' },
-  { id: 'brain', name: 'Brain', category: 'neurological', icon: 'brain', description: 'Central nervous system - brain and brainstem' },
-  { id: 'spine', name: 'Spine', category: 'musculoskeletal', icon: 'columns', description: 'Vertebral column and spinal cord' },
-  { id: 'chest', name: 'Chest/Lungs', category: 'respiratory', icon: 'lungs', description: 'Thoracic cavity, lungs, pleura' },
-  { id: 'abdomen', name: 'Abdomen', category: 'digestive', icon: 'circle', description: 'Abdominal organs - liver, kidneys, GI tract' },
-  { id: 'liver', name: 'Liver', category: 'digestive', icon: 'circle', description: 'Hepatic system' },
-  { id: 'kidney', name: 'Kidneys', category: 'renal', icon: 'circle', description: 'Renal system' },
-  { id: 'thyroid', name: 'Thyroid', category: 'endocrine', icon: 'circle', description: 'Endocrine gland' },
-  { id: 'joints', name: 'Joints', category: 'musculoskeletal', icon: 'git-branch', description: 'Major joints - knee, shoulder, hip' },
-  { id: 'skin', name: 'Skin', category: 'integumentary', icon: 'circle', description: 'Dermatological system' }
-];
-
-const mockEmergencyReasons = [
-  { value: 'cardiac_arrest', label: 'Cardiac Arrest', icon: 'heart' },
-  { value: 'stroke', label: 'Stroke / TIA', icon: 'brain' },
-  { value: 'trauma', label: 'Major Trauma', icon: 'alert-triangle' },
-  { value: 'sepsis', label: 'Sepsis / Septic Shock', icon: 'biohazard' },
-  { value: 'respiratory_failure', label: 'Respiratory Failure', icon: 'lungs' },
-  { value: 'anaphylaxis', label: 'Anaphylaxis', icon: 'alert-circle' },
-  { value: 'poisoning', label: 'Poisoning / Overdose', icon: 'skull' },
-  { value: 'unconscious_unknown', label: 'Unconscious - Unknown Cause', icon: 'help-circle' },
-  { value: 'other_life_threatening', label: 'Other Life-Threatening Emergency', icon: 'alert-triangle' }
-];
 
 // Generate tokens
 const generateAccessToken = (user) => {
@@ -159,9 +149,9 @@ const generateAccessToken = (user) => {
   );
 };
 
-const generateRefreshToken = (user) => {
+const generateRefreshToken = (user, persistent = false) => {
   const token = jwt.sign(
-    { id: user.id, email: user.email, role: user.role },
+    { id: user.id, persistent, jti: crypto.randomUUID() },
     JWT_REFRESH_SECRET,
     { expiresIn: '7d' }
   );
@@ -177,8 +167,13 @@ const authenticateToken = (req, res, next) => {
   if (!token) return res.status(401).json({ success: false, error: 'Access token required' });
 
   jwt.verify(token, JWT_SECRET, (err, user) => {
-    if (err) return res.status(403).json({ success: false, error: 'Invalid or expired token' });
-    req.user = user;
+    if (err) return res.status(401).json({ success: false, error: 'Invalid or expired token' });
+    // Re-check the account on every request so deleted/suspended users lose access immediately
+    const account = users.find(u => u.id === user.id);
+    if (!account || !isActive(account)) {
+      return res.status(401).json({ success: false, error: 'Account unavailable' });
+    }
+    req.user = { ...user, role: account.role, name: account.name };
     next();
   });
 };
@@ -188,19 +183,57 @@ const authenticateToken = (req, res, next) => {
 // Register
 app.post('/auth/register', async (req, res) => {
   try {
-    const { name, email, password, phone, role } = req.body;
+    const { name, password, phone, role } = req.body;
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
 
     // Validation
-    if (!name || !email || !password || !role) {
+    if (typeof name !== 'string' || !email || typeof password !== 'string' || !role) {
       return res.status(400).json({ success: false, error: 'Missing required fields' });
     }
 
-    if (password.length < 8) {
-      return res.status(400).json({ success: false, error: 'Password must be at least 8 characters' });
+    if (name.trim().length < 2 || name.length > 100 || /[<>]/.test(name)) {
+      return res.status(400).json({ success: false, error: 'Invalid name' });
+    }
+
+    if (!EMAIL_RE.test(email) || email.length > 254) {
+      return res.status(400).json({ success: false, error: 'Invalid email address' });
+    }
+
+    if (phone != null && phone !== '' && !/^\+?[0-9\s-]{7,20}$/.test(String(phone))) {
+      return res.status(400).json({ success: false, error: 'Invalid phone number' });
+    }
+
+    if (password.length < 8 || password.length > 128 ||
+        !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[0-9]/.test(password)) {
+      return res.status(400).json({ success: false, error: 'Password must be 8-128 characters with upper, lower case and a number' });
     }
 
     if (!['patient', 'doctor'].includes(role)) {
       return res.status(400).json({ success: false, error: 'Invalid role' });
+    }
+
+    // Patients must go through identity screening; direct sign-up is only for local seeding/tests
+    if (role === 'patient' && process.env.ALLOW_DIRECT_PATIENT_SIGNUP !== 'true') {
+      return res.status(403).json({ success: false, code: 'SCREENING_REQUIRED', error: 'Patients register through identity verification.' });
+    }
+
+    // Doctors must give a licence number; an admin verifies it before the account can sign in
+    let doctorFields = {};
+    if (role === 'doctor') {
+      const licenseNumber = typeof req.body.licenseNumber === 'string' ? req.body.licenseNumber.trim().toUpperCase() : '';
+      const clean = v => (typeof v === 'string' ? v.trim().slice(0, 100) : '');
+      const specialization = clean(req.body.specialization);
+      const hospital = clean(req.body.hospital);
+      if (!/^[A-Z0-9/-]{4,20}$/.test(licenseNumber)) {
+        return res.status(400).json({ success: false, error: 'Enter your medical registration number (4-20 letters, digits, / or -)' });
+      }
+      if (hospital.length < 2 || /[<>]/.test(hospital + specialization)) {
+        return res.status(400).json({ success: false, error: 'Enter your hospital or clinic' });
+      }
+      if (users.some(u => u.role === 'doctor' && u.licenseNumber === licenseNumber)) {
+        return res.status(409).json({ success: false, error: 'This registration number is already in use' });
+      }
+      doctorFields = { licenseNumber, specialization: specialization || null, hospital, status: 'pending_verification' };
     }
 
     // Check if user exists
@@ -210,37 +243,46 @@ app.post('/auth/register', async (req, res) => {
     }
 
     // Hash password
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(password, 12);
 
     // Create user
     const user = {
-      id: `usr_${Date.now()}`,
-      name,
+      id: `usr_${crypto.randomUUID()}`,
+      name: name.trim(),
       email,
       password: hashedPassword,
       phone: phone || null,
       role,
-      nfcCardId: role === 'patient' ? `NFC-${Math.random().toString(36).substr(2, 8).toUpperCase()}` : null,
+      nfcCardId: role === 'patient' ? newNfcCardId() : null,
       avatar: null,
       createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
+      ...doctorFields,
     };
 
     users.push(user);
 
+    if (user.status === 'pending_verification') {
+      mfaAudit(req, user, 'DOCTOR_REGISTERED', 'info', { licenseNumber: user.licenseNumber });
+      return res.status(201).json({
+        success: true,
+        data: { pendingVerification: true },
+        message: 'Account created. An administrator will verify your licence before you can sign in.',
+      });
+    }
+
     // Generate tokens
     const accessToken = generateAccessToken(user);
-    const refreshToken = generateRefreshToken(user);
+    setRefreshCookie(res, generateRefreshToken(user), false);
 
     // Return user without password
-    const { password: _, ...userWithoutPassword } = user;
+    const userWithoutPassword = publicUser(user);
 
     res.status(201).json({
       success: true,
       data: {
         user: userWithoutPassword,
-        token: accessToken,
-        refreshToken
+        token: accessToken
       },
       message: 'Account created successfully'
     });
@@ -251,85 +293,276 @@ app.post('/auth/register', async (req, res) => {
 });
 
 // Login
-app.post('/auth/login', async (req, res) => {
+app.post('/auth/login', loginAccountLimiter, async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, remember, role } = req.body;
 
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password || password.length > 128) {
       return res.status(400).json({ success: false, error: 'Email and password required' });
     }
 
-    const user = users.find(u => u.email === email);
-    if (!user) {
+    const user = users.find(u => u.email === email.trim().toLowerCase());
+    // Always run bcrypt so response time does not reveal whether the account exists
+    const validPassword = await bcrypt.compare(password, user ? user.password : DUMMY_HASH);
+    // The selected login tab must match the account's role (same generic error to avoid account probing)
+    if (!user || !validPassword || (role && role !== user.role)) {
       return res.status(401).json({ success: false, error: 'Invalid credentials' });
     }
 
-    const validPassword = await bcrypt.compare(password, user.password);
-    if (!validPassword) {
-      return res.status(401).json({ success: false, error: 'Invalid credentials' });
+    if (user.status === 'pending_verification') {
+      return res.status(403).json({ success: false, error: 'Your account is waiting for an administrator to verify your medical licence.' });
+    }
+    if (!isActive(user)) {
+      return res.status(403).json({ success: false, error: 'Account suspended. Contact support.' });
     }
 
-    const accessToken = generateAccessToken(user);
-    const refreshToken = generateRefreshToken(user);
+    const persistent = remember === true;
 
-    const { password: _, ...userWithoutPassword } = user;
+    // Second factor: mandatory for doctors and admins, optional (opt-in) for patients
+    if (MFA_REQUIRED_ROLES.has(user.role) || user.mfaEnabled) {
+      const mfaToken = issueMfaToken(user, persistent);
+      return res.json({
+        success: true,
+        data: user.mfaEnabled
+          ? { mfaRequired: true, mfaToken }
+          : { mfaSetupRequired: true, mfaToken },
+        message: user.mfaEnabled ? 'Enter the code from your authenticator app' : 'Set up your authenticator app to continue',
+      });
+    }
 
-    res.json({
-      success: true,
-      data: {
-        user: userWithoutPassword,
-        token: accessToken,
-        refreshToken
-      },
-      message: 'Login successful'
-    });
+    completeLogin(res, user, persistent, 'Login successful');
   } catch (error) {
     console.error('Login error:', error);
     res.status(500).json({ success: false, error: 'Login failed' });
   }
 });
 
-// Refresh token
-app.post('/auth/refresh', (req, res) => {
-  const { refreshToken } = req.body;
+// ==================== MULTI-FACTOR AUTHENTICATION (TOTP) ====================
+const MFA_REQUIRED_ROLES = new Set(['doctor', 'admin']);
+const MFA_ISSUER = process.env.MFA_ISSUER || 'HealthNFC';
+// Pending-MFA tokens use a different key, so they can never be used as access tokens
+const MFA_TOKEN_SECRET = crypto.createHmac('sha256', JWT_SECRET).update('mfa-pending').digest('hex');
+const usedMfaJtis = new Map(); // jti -> expiry ms (single-use)
+const mfaAttempts = new Map(); // jti -> failed attempts
 
-  if (!refreshToken) {
-    return res.status(401).json({ success: false, error: 'Refresh token required' });
+function issueMfaToken(user, persistent) {
+  return jwt.sign({ id: user.id, persistent, jti: crypto.randomUUID() }, MFA_TOKEN_SECRET, { expiresIn: '5m' });
+}
+
+function readMfaToken(token) {
+  try {
+    const payload = jwt.verify(String(token || ''), MFA_TOKEN_SECRET);
+    if (usedMfaJtis.has(payload.jti)) return null;
+    const user = users.find(u => u.id === payload.id);
+    if (!user || !isActive(user)) return null;
+    return { payload, user };
+  } catch {
+    return null;
+  }
+}
+
+function consumeMfaToken(payload) {
+  usedMfaJtis.set(payload.jti, payload.exp * 1000);
+  mfaAttempts.delete(payload.jti);
+  for (const [jti, exp] of usedMfaJtis) if (exp < Date.now()) usedMfaJtis.delete(jti);
+}
+
+function completeLogin(res, user, persistent, message) {
+  setRefreshCookie(res, generateRefreshToken(user, persistent), persistent);
+  return res.json({ success: true, data: { user: publicUser(user), token: generateAccessToken(user) }, message });
+}
+
+const hashBackupCode = c => crypto.createHash('sha256').update(c.replace(/-/g, '').toUpperCase()).digest('hex');
+function generateBackupCodes() {
+  return Array.from({ length: 8 }, () => {
+    const raw = crypto.randomBytes(5).toString('hex').toUpperCase(); // 40 bits each
+    return `${raw.slice(0, 5)}-${raw.slice(5)}`;
+  });
+}
+
+function mfaAudit(req, user, action, severity = 'info', details = {}) {
+  auditLogs.push({
+    id: `audit_${crypto.randomUUID()}`, userId: user.id, userRole: user.role, action,
+    resource: 'auth', resourceId: user.id, details, ipAddress: req.ip,
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 200), severity, createdAt: new Date().toISOString(),
+  });
+}
+
+// Per-IP ceiling (hospital staff often share one NAT IP); per-login guessing is capped at 5 by mfaAttempts
+const mfaLimiter = rateLimit({ windowMs: 15 * 60_000, max: 30, keyFn: req => `mfa:${req.ip}` });
+app.use('/auth/mfa', mfaLimiter);
+
+// Resolve the caller for enrolment: a pending-MFA token (first login) or a full session (patients opting in)
+function enrolmentContext(req) {
+  if (req.body.mfaToken) {
+    const ctx = readMfaToken(req.body.mfaToken);
+    if (!ctx) return { error: 'Session expired. Please sign in again.' };
+    // A password alone must never be enough to replace an existing authenticator
+    if (ctx.user.mfaEnabled) return { error: 'Authenticator already set up for this account' };
+    return { user: ctx.user, payload: ctx.payload, viaLogin: true };
+  }
+  const auth = req.headers.authorization || '';
+  try {
+    const p = jwt.verify(auth.replace(/^Bearer /, ''), JWT_SECRET);
+    const user = users.find(u => u.id === p.id);
+    if (!user || !isActive(user)) return { error: 'Not authenticated' };
+    if (user.mfaEnabled) return { error: 'Authenticator already enabled' };
+    return { user, viaLogin: false };
+  } catch {
+    return { error: 'Not authenticated' };
+  }
+}
+
+// Step 1 of enrolment: create a secret and return the otpauth:// URI for the QR code
+app.post('/auth/mfa/setup', (req, res) => {
+  const ctx = enrolmentContext(req);
+  if (ctx.error) return res.status(401).json({ success: false, error: ctx.error });
+  const secret = totp.generateSecret();
+  ctx.user.mfaPendingSecret = secret;
+  ctx.user.mfaPendingExpires = Date.now() + 10 * 60_000;
+  res.json({
+    success: true,
+    data: { secret, otpauthUrl: totp.otpauthUrl({ secret, account: ctx.user.email, issuer: MFA_ISSUER }), issuer: MFA_ISSUER, account: ctx.user.email },
+  });
+});
+
+// Step 2: confirm the first code, store the secret, hand out one-time backup codes
+app.post('/auth/mfa/enable', (req, res) => {
+  const ctx = enrolmentContext(req);
+  if (ctx.error) return res.status(401).json({ success: false, error: ctx.error });
+  const user = ctx.user;
+  if (!user.mfaPendingSecret || user.mfaPendingExpires < Date.now()) {
+    return res.status(400).json({ success: false, error: 'Setup expired. Start again.' });
+  }
+  const step = totp.verify(user.mfaPendingSecret, String(req.body.code || ''));
+  if (step === null) {
+    mfaAudit(req, user, 'MFA_ENROLL_FAILED', 'warning');
+    return res.status(400).json({ success: false, error: 'Incorrect code. Check your phone clock and try again.' });
+  }
+  const backupCodes = generateBackupCodes();
+  Object.assign(user, {
+    mfaSecret: user.mfaPendingSecret, mfaEnabled: true, mfaLastStep: step,
+    mfaBackupCodes: backupCodes.map(hashBackupCode), mfaPendingSecret: undefined, mfaPendingExpires: undefined,
+    updatedAt: new Date().toISOString(),
+  });
+  mfaAudit(req, user, 'MFA_ENABLED');
+
+  if (ctx.viaLogin) {
+    consumeMfaToken(ctx.payload);
+    setRefreshCookie(res, generateRefreshToken(user, ctx.payload.persistent === true), ctx.payload.persistent === true);
+    return res.json({
+      success: true,
+      data: { user: publicUser(user), token: generateAccessToken(user), backupCodes },
+      message: 'Authenticator enabled',
+    });
+  }
+  res.json({ success: true, data: { backupCodes, user: publicUser(user) }, message: 'Authenticator enabled' });
+});
+
+// Login step 2: TOTP code or a one-time backup code
+app.post('/auth/mfa/verify', (req, res) => {
+  const ctx = readMfaToken(req.body.mfaToken);
+  if (!ctx || !ctx.user.mfaEnabled) {
+    return res.status(401).json({ success: false, error: 'Session expired. Please sign in again.' });
+  }
+  const { user, payload } = ctx;
+  const code = String(req.body.code || '').trim();
+
+  let ok = false;
+  let usedBackup = false;
+  if (/^\d{6}$/.test(code)) {
+    const step = totp.verify(user.mfaSecret, code, { lastUsedStep: user.mfaLastStep ?? -1 });
+    if (step !== null) { user.mfaLastStep = step; ok = true; }
+  } else if (/^[0-9A-Fa-f]{5}-?[0-9A-Fa-f]{5}$/.test(code)) {
+    const h = hashBackupCode(code);
+    const idx = (user.mfaBackupCodes || []).indexOf(h);
+    if (idx !== -1) { user.mfaBackupCodes.splice(idx, 1); ok = true; usedBackup = true; }
   }
 
-  if (!refreshTokens.includes(refreshToken)) {
-    return res.status(403).json({ success: false, error: 'Invalid refresh token' });
-  }
-
-  jwt.verify(refreshToken, JWT_REFRESH_SECRET, (err, user) => {
-    if (err) {
-      return res.status(403).json({ success: false, error: 'Invalid refresh token' });
+  if (!ok) {
+    const n = (mfaAttempts.get(payload.jti) || 0) + 1;
+    mfaAttempts.set(payload.jti, n);
+    mfaAudit(req, user, 'MFA_FAILED', n >= 5 ? 'critical' : 'warning', { attempt: n });
+    if (n >= 5) {
+      consumeMfaToken(payload); // burn the pending login; must re-enter password
+      return res.status(401).json({ success: false, error: 'Too many incorrect codes. Please sign in again.' });
     }
+    return res.status(400).json({ success: false, error: 'Incorrect or already-used code' });
+  }
 
-    // Remove old refresh token
+  consumeMfaToken(payload);
+  mfaAudit(req, user, usedBackup ? 'MFA_BACKUP_CODE_USED' : 'MFA_VERIFIED', usedBackup ? 'warning' : 'info',
+    usedBackup ? { remaining: user.mfaBackupCodes.length } : {});
+  completeLogin(res, user, payload.persistent === true, 'Login successful');
+});
+
+app.get('/auth/mfa/status', authenticateToken, (req, res) => {
+  const user = users.find(u => u.id === req.user.id);
+  res.json({
+    success: true,
+    data: {
+      enabled: !!user.mfaEnabled,
+      required: MFA_REQUIRED_ROLES.has(user.role),
+      backupCodesRemaining: (user.mfaBackupCodes || []).length,
+    },
+  });
+});
+
+// Patients may turn MFA off (with a valid code); doctors and admins cannot
+app.post('/auth/mfa/disable', authenticateToken, (req, res) => {
+  const user = users.find(u => u.id === req.user.id);
+  if (MFA_REQUIRED_ROLES.has(user.role)) {
+    return res.status(403).json({ success: false, error: 'Two-factor authentication is required for your role' });
+  }
+  if (!user.mfaEnabled) return res.status(400).json({ success: false, error: 'Authenticator is not enabled' });
+  const step = totp.verify(user.mfaSecret, String(req.body.code || ''), { lastUsedStep: user.mfaLastStep ?? -1 });
+  if (step === null) return res.status(400).json({ success: false, error: 'Incorrect code' });
+  Object.assign(user, { mfaEnabled: false, mfaSecret: undefined, mfaBackupCodes: undefined, mfaLastStep: undefined });
+  mfaAudit(req, user, 'MFA_DISABLED', 'warning');
+  res.json({ success: true, message: 'Authenticator disabled' });
+});
+
+// Refresh token: read from the HttpOnly cookie, rotate it, and return a new access token + user.
+// Used both for silent refresh and to restore the session after a page reload.
+app.post('/auth/refresh', (req, res) => {
+  const refreshToken = parseCookies(req)[REFRESH_COOKIE];
+
+  if (!refreshToken || !refreshTokens.includes(refreshToken)) {
+    clearRefreshCookie(res);
+    return res.status(401).json({ success: false, error: 'Session expired' });
+  }
+
+  jwt.verify(refreshToken, JWT_REFRESH_SECRET, (err, payload) => {
+    // Single use: always drop the presented token
     const index = refreshTokens.indexOf(refreshToken);
     if (index > -1) refreshTokens.splice(index, 1);
 
-    const newAccessToken = generateAccessToken(user);
-    const newRefreshToken = generateRefreshToken(user);
+    const account = !err && users.find(u => u.id === payload.id);
+    if (!account || !isActive(account)) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ success: false, error: 'Session expired' });
+    }
 
+    const newAccessToken = generateAccessToken(account);
+    const newRefreshToken = generateRefreshToken(account, payload.persistent === true);
+    setRefreshCookie(res, newRefreshToken, payload.persistent);
+
+    const userWithoutPassword = publicUser(account);
     res.json({
       success: true,
-      data: {
-        token: newAccessToken,
-        refreshToken: newRefreshToken
-      }
+      data: { token: newAccessToken, user: userWithoutPassword }
     });
   });
 });
 
-// Logout
+// Logout: revoke the refresh token server-side and clear the cookie
 app.post('/auth/logout', (req, res) => {
-  const { refreshToken } = req.body;
+  const refreshToken = parseCookies(req)[REFRESH_COOKIE];
   if (refreshToken) {
     const index = refreshTokens.indexOf(refreshToken);
     if (index > -1) refreshTokens.splice(index, 1);
   }
+  clearRefreshCookie(res);
   res.json({ success: true, message: 'Logged out successfully' });
 });
 
@@ -339,677 +572,93 @@ app.get('/auth/me', authenticateToken, (req, res) => {
   if (!user) {
     return res.status(404).json({ success: false, error: 'User not found' });
   }
-  const { password: _, ...userWithoutPassword } = user;
+  const userWithoutPassword = publicUser(user);
   res.json({ success: true, data: userWithoutPassword });
 });
 
-// ==================== PATIENT ROUTES ====================
+// ==================== PASSWORD ====================
+const strongPassword = p => typeof p === 'string' && p.length >= 8 && p.length <= 128 && /[a-z]/.test(p) && /[A-Z]/.test(p) && /[0-9]/.test(p);
+const PASSWORD_RULE = 'Password must be 8-128 characters with upper, lower case and a number';
 
-// Get patient files
-app.get('/patient/files', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
+// Sign the user out everywhere: drop every refresh token issued to them
+function revokeSessionsFor(userId) {
+  for (let i = refreshTokens.length - 1; i >= 0; i--) {
+    const p = jwt.decode(refreshTokens[i]);
+    if (p && p.id === userId) refreshTokens.splice(i, 1);
   }
+}
 
-  // Mock files
-  const mockFiles = [
-    {
-      id: 'file_1',
-      patientId: req.user.id,
-      name: 'Blood Test Results - Jan 2024',
-      originalName: 'blood_test_jan2024.pdf',
-      type: 'pdf',
-      category: 'lab_results',
-      size: 2400000,
-      mimeType: 'application/pdf',
-      url: '/mock-files/blood_test.pdf',
-      thumbnailUrl: null,
-      uploadedAt: '2024-01-15T10:30:00Z',
-      uploadedBy: req.user.id,
-      description: 'Annual blood work results',
-      tags: ['annual', 'blood-work'],
-      isEncrypted: true,
-      status: 'uploaded'
-    },
-    {
-      id: 'file_2',
-      patientId: req.user.id,
-      name: 'Chest X-Ray Report',
-      originalName: 'chest_xray.jpg',
-      type: 'image',
-      category: 'imaging',
-      size: 15200000,
-      mimeType: 'image/jpeg',
-      url: '/mock-files/chest_xray.jpg',
-      thumbnailUrl: '/mock-files/chest_xray_thumb.jpg',
-      uploadedAt: '2024-01-10T14:22:00Z',
-      uploadedBy: req.user.id,
-      description: 'Chest X-ray for routine checkup',
-      tags: ['x-ray', 'chest'],
-      isEncrypted: true,
-      status: 'uploaded'
-    }
-  ];
+// email -> { codeHash, expiresAt, attempts }. Codes: 6 digits, 15 minutes, 5 tries
+const passwordResets = new Map();
+// Per account (and per IP for the unauthenticated routes): 10 attempts per 15 minutes
+const pwEmail = req => (typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '');
+const passwordLimiter = rateLimit({ windowMs: 15 * 60_000, max: 10, keyFn: req => `pw:${req.ip}:${pwEmail(req)}` });
+const passwordChangeLimiter = rateLimit({ windowMs: 15 * 60_000, max: 10, keyFn: req => `pwchange:${req.user?.id}` });
+const sha256 = v => crypto.createHash('sha256').update(String(v)).digest('hex');
 
-  res.json({
-    success: true,
-    data: {
-      data: mockFiles,
-      total: mockFiles.length,
-      page: 1,
-      limit: 10,
-      totalPages: 1
-    }
-  });
+app.post('/auth/password/forgot', passwordLimiter, (req, res) => {
+  const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const generic = { success: true, message: 'If an account exists for that email, a reset code has been sent.' };
+  if (!EMAIL_RE.test(email)) return res.json(generic);
+  const user = users.find(u => u.email === email);
+  // Same response whether or not the account exists, so the endpoint cannot be used to find accounts
+  if (!user) return res.json(generic);
+  const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+  passwordResets.set(email, { codeHash: sha256(code), expiresAt: Date.now() + 15 * 60e3, attempts: 0 });
+  if (!IS_PROD) console.log(`[dev] Password reset code for ${email}: ${code}`);
+  mfaAudit(req, user, 'PASSWORD_RESET_REQUESTED');
+  res.json(generic);
 });
 
-// Upload file
-app.post('/patient/files', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
+app.post('/auth/password/reset', passwordLimiter, async (req, res) => {
+  const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const code = String(req.body.code || '');
+  const entry = passwordResets.get(email);
+  const user = users.find(u => u.email === email);
+  if (!entry || !user || entry.expiresAt < Date.now()) {
+    passwordResets.delete(email);
+    return res.status(400).json({ success: false, error: 'Code expired or invalid. Request a new one.' });
   }
-
-  // In real app, handle multipart/form-data with multer
-  const mockFile = {
-    id: `file_${Date.now()}`,
-    patientId: req.user.id,
-    name: req.body.name || 'Uploaded File',
-    originalName: req.body.name || 'uploaded_file',
-    type: 'pdf',
-    category: req.body.category || 'other',
-    size: Math.floor(Math.random() * 5000000) + 100000,
-    mimeType: 'application/pdf',
-    url: '/mock-files/uploaded_file.pdf',
-    thumbnailUrl: null,
-    uploadedAt: new Date().toISOString(),
-    uploadedBy: req.user.id,
-    description: req.body.description || '',
-    tags: [],
-    isEncrypted: true,
-    status: 'uploaded'
-  };
-
-  res.status(201).json({
-    success: true,
-    data: mockFile,
-    message: 'File uploaded successfully'
-  });
+  if (!crypto.timingSafeEqual(Buffer.from(sha256(code)), Buffer.from(entry.codeHash))) {
+    entry.attempts += 1;
+    if (entry.attempts >= 5) passwordResets.delete(email);
+    mfaAudit(req, user, 'PASSWORD_RESET_FAILED', 'warning');
+    return res.status(400).json({ success: false, error: entry.attempts >= 5 ? 'Too many attempts. Request a new code.' : 'Incorrect code' });
+  }
+  if (!strongPassword(req.body.newPassword)) return res.status(400).json({ success: false, error: PASSWORD_RULE });
+  passwordResets.delete(email);
+  user.password = await bcrypt.hash(req.body.newPassword, 12);
+  user.updatedAt = new Date().toISOString();
+  revokeSessionsFor(user.id);
+  mfaAudit(req, user, 'PASSWORD_RESET', 'warning');
+  // MFA stays on: a reset never bypasses the authenticator
+  res.json({ success: true, message: 'Password updated. Sign in with your new password.' });
 });
 
-// Delete file
-app.delete('/patient/files/:id', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
-  }
-  res.json({ success: true, message: 'File deleted successfully' });
-});
-
-// Get patient access requests
-app.get('/patient/access-requests', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
-  }
-
-  const mockRequests = [
-    {
-      id: 'req_1',
-      patientId: req.user.id,
-      doctorId: 'doc_1',
-      doctorName: 'Dr. Sarah Johnson',
-      doctorSpecialization: 'Cardiology',
-      hospital: 'City General Hospital',
-      requestedFiles: ['all'],
-      status: 'pending',
-      requestedAt: '2024-01-16T08:30:00Z',
-      expiresAt: '2024-01-23T08:30:00Z'
-    },
-    {
-      id: 'req_2',
-      patientId: req.user.id,
-      doctorId: 'doc_2',
-      doctorName: 'Dr. Michael Chen',
-      doctorSpecialization: 'Neurology',
-      hospital: 'Metro Medical Center',
-      requestedFiles: ['file_1'],
-      status: 'otp_sent',
-      requestedAt: '2024-01-15T11:15:00Z',
-      expiresAt: '2024-01-22T11:15:00Z',
-      otpExpiresAt: '2024-01-15T11:25:00Z'
-    }
-  ];
-
-  res.json({
-    success: true,
-    data: mockRequests
-  });
-});
-
-// Send OTP for access request
-app.post('/patient/access-requests/:id/otp', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
-  }
-
-  // Generate mock OTP
-  const otp = Math.floor(100000 + Math.random() * 900000).toString();
-
-  res.json({
-    success: true,
-    data: {
-      otpCode: otp, // In real app, this would be sent via SMS/email
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString()
-    },
-    message: 'OTP sent to your registered phone/email'
-  });
-});
-
-// Verify OTP
-app.post('/patient/access-requests/:id/verify-otp', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
-  }
-
-  const { code } = req.body;
-  // In real app, verify against stored OTP
-
-  res.json({
-    success: true,
-    data: {
-      approvedFiles: ['all'],
-      status: 'approved'
-    },
-    message: 'OTP verified successfully'
-  });
-});
-
-// Respond to access request (approve/reject)
-app.post('/patient/access-requests/:id/respond', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
-  }
-
-  const { action, approvedFiles, rejectionReason } = req.body;
-
-  res.json({
-    success: true,
-    data: {
-      status: action === 'approve' ? 'approved' : 'rejected',
-      approvedFiles: action === 'approve' ? (approvedFiles || ['all']) : undefined,
-      rejectionReason: action === 'reject' ? rejectionReason : undefined
-    },
-    message: `Access request ${action}d successfully`
-  });
-});
-
-// Get NFC card
-app.get('/patient/nfc-card', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
-  }
-
+app.post('/auth/password/change', authenticateToken, passwordChangeLimiter, async (req, res) => {
   const user = users.find(u => u.id === req.user.id);
-  res.json({
-    success: true,
-    data: {
-      nfcCardId: user?.nfcCardId || `NFC-${Math.random().toString(36).substr(2, 8).toUpperCase()}`,
-      qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=NFC-${Math.random().toString(36).substr(2, 8).toUpperCase()}`,
-      isActive: true,
-      lastUsed: null,
-      createdAt: user?.createdAt
-    }
-  });
+  const { currentPassword, newPassword } = req.body;
+  if (!user || typeof currentPassword !== 'string' || !(await bcrypt.compare(currentPassword, user.password))) {
+    if (user) mfaAudit(req, user, 'PASSWORD_CHANGE_FAILED', 'warning');
+    return res.status(400).json({ success: false, error: 'Current password is incorrect' });
+  }
+  if (!strongPassword(newPassword)) return res.status(400).json({ success: false, error: PASSWORD_RULE });
+  if (await bcrypt.compare(newPassword, user.password)) {
+    return res.status(400).json({ success: false, error: 'Choose a password different from the current one' });
+  }
+  user.password = await bcrypt.hash(newPassword, 12);
+  user.updatedAt = new Date().toISOString();
+  // Other devices are signed out; this device gets a fresh refresh token
+  revokeSessionsFor(user.id);
+  setRefreshCookie(res, generateRefreshToken(user), false);
+  mfaAudit(req, user, 'PASSWORD_CHANGED', 'warning');
+  res.json({ success: true, message: 'Password changed. Other devices have been signed out.' });
 });
 
-// Regenerate NFC card
-app.post('/patient/nfc-card/regenerate', authenticateToken, (req, res) => {
-  if (req.user.role !== 'patient') {
-    return res.status(403).json({ success: false, error: 'Patient access required' });
-  }
-
-  const newCardId = `NFC-${Math.random().toString(36).substr(2, 8).toUpperCase()}`;
-  const userIndex = users.findIndex(u => u.id === req.user.id);
-  if (userIndex > -1) {
-    users[userIndex].nfcCardId = newCardId;
-  }
-
-  res.json({
-    success: true,
-    data: {
-      nfcCardId: newCardId,
-      qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${newCardId}`
-    },
-    message: 'NFC card regenerated successfully'
-  });
-});
-
-// ==================== DOCTOR ROUTES ====================
-
-// Scan NFC card
-app.post('/doctor/scan', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const { nfcCardId, location, requestedFiles } = req.body;
-
-  // Find patient by NFC card
-  const patient = users.find(u => u.nfcCardId === nfcCardId && u.role === 'patient');
-
-  if (!patient) {
-    return res.status(404).json({ success: false, error: 'Patient not found for this NFC card' });
-  }
-
-  // Create access request
-  const accessRequest = {
-    id: `req_${Date.now()}`,
-    patientId: patient.id,
-    doctorId: req.user.id,
-    doctorName: req.user.name,
-    doctorSpecialization: 'General Medicine', // From doctor profile
-    hospital: 'Hospital', // From doctor profile
-    requestedFiles: requestedFiles || ['all'],
-    status: 'pending',
-    requestedAt: new Date().toISOString(),
-    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-  };
-
-  // Create NFC scan event
-  const scanEvent = {
-    id: `scan_${Date.now()}`,
-    nfcCardId,
-    scannedBy: req.user.id,
-    scannedAt: new Date().toISOString(),
-    location: location || 'Not specified',
-    deviceInfo: req.headers['user-agent'],
-    accessRequestId: accessRequest.id
-  };
-
-  res.json({
-    success: true,
-    data: {
-      accessRequest,
-      scanEvent,
-      patient: {
-        id: patient.id,
-        name: patient.name,
-        nfcCardId: patient.nfcCardId
-      }
-    },
-    message: 'NFC card scanned successfully. Access request created.'
-  });
-});
-
-// Get doctor access requests
-app.get('/doctor/access-requests', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const mockRequests = [
-    {
-      id: 'req_1',
-      patientId: 'pat_1',
-      doctorId: req.user.id,
-      doctorName: req.user.name,
-      doctorSpecialization: 'Cardiology',
-      hospital: 'City General Hospital',
-      requestedFiles: ['all'],
-      status: 'approved',
-      requestedAt: '2024-01-16T08:30:00Z',
-      respondedAt: '2024-01-16T09:00:00Z',
-      expiresAt: '2024-01-23T08:30:00Z',
-      approvedFiles: ['all']
-    },
-    {
-      id: 'req_2',
-      patientId: 'pat_2',
-      doctorId: req.user.id,
-      doctorName: req.user.name,
-      doctorSpecialization: 'Cardiology',
-      hospital: 'City General Hospital',
-      requestedFiles: ['file_1'],
-      status: 'pending',
-      requestedAt: '2024-01-17T10:00:00Z',
-      expiresAt: '2024-01-24T10:00:00Z'
-    }
-  ];
-
-  res.json({
-    success: true,
-    data: mockRequests
-  });
-});
-
-// Get approved files for access request
-app.get('/doctor/access-requests/:id/files', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const mockFiles = [
-    {
-      id: 'file_1',
-      name: 'Blood Test Results - Jan 2024',
-      category: 'lab_results',
-      size: 2400000,
-      uploadedAt: '2024-01-15T10:30:00Z'
-    },
-    {
-      id: 'file_2',
-      name: 'Chest X-Ray Report',
-      category: 'imaging',
-      size: 15200000,
-      uploadedAt: '2024-01-10T14:22:00Z'
-    }
-  ];
-
-  res.json({
-    success: true,
-    data: mockFiles
-  });
-});
-
-// Revoke access
-app.post('/doctor/access-requests/:id/revoke', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  res.json({
-    success: true,
-    data: { status: 'revoked' },
-    message: 'Access revoked successfully'
-  });
-});
-
-// Get scan history
-app.get('/doctor/scan-history', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const mockScans = [
-    {
-      id: 'scan_1',
-      nfcCardId: 'NFC-ABC12345',
-      scannedBy: req.user.id,
-      scannedAt: '2024-01-16T08:30:00Z',
-      location: 'Emergency Room',
-      deviceInfo: 'NFC Reader v2.1',
-      accessRequestId: 'req_1'
-    },
-    {
-      id: 'scan_2',
-      nfcCardId: 'NFC-DEF67890',
-      scannedBy: req.user.id,
-      scannedAt: '2024-01-15T14:22:00Z',
-      location: 'Ward 3',
-      deviceInfo: 'NFC Reader v2.1',
-      accessRequestId: 'req_2'
-    }
-  ];
-
-  res.json({
-    success: true,
-    data: mockScans
-  });
-});
-
-// ==================== DIAGNOSTIC ROUTES ====================
-
-// Get body parts
-app.get('/doctor/diagnostic/body-parts', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-  res.json({ success: true, data: mockBodyParts });
-});
-
-// Get diagnostic reports for a patient (filtered by body system/part)
-app.get('/doctor/diagnostic/reports', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const { patientId, bodySystem, bodyPartId, status } = req.query;
-
-  let reports = mockDiagnosticReports.filter(r => {
-    if (patientId && r.patientId !== patientId) return false;
-    if (bodySystem && r.bodySystem !== bodySystem) return false;
-    if (bodyPartId && r.bodyPartId !== bodyPartId) return false;
-    if (status && r.status !== status) return false;
-    return true;
-  });
-
-  res.json({
-    success: true,
-    data: {
-      data: reports,
-      total: reports.length,
-      page: 1,
-      limit: 20,
-      totalPages: 1
-    }
-  });
-});
-
-// Get single diagnostic report with full details
-app.get('/doctor/diagnostic/reports/:id', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const report = mockDiagnosticReports.find(r => r.id === req.params.id);
-  if (!report) {
-    return res.status(404).json({ success: false, error: 'Report not found' });
-  }
-
-  res.json({ success: true, data: report });
-});
-
-// Create diagnostic report
-app.post('/doctor/diagnostic/reports', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const newReport = {
-    id: `diag_${Date.now()}`,
-    ...req.body,
-    diagnosedBy: req.user.id,
-    diagnosedAt: new Date().toISOString(),
-    status: 'preliminary'
-  };
-
-  mockDiagnosticReports.push(newReport);
-
-  // Audit log
-  auditLogs.push({
-    id: `audit_${Date.now()}`,
-    userId: req.user.id,
-    userRole: 'doctor',
-    action: 'CREATE_DIAGNOSTIC_REPORT',
-    resource: 'diagnostic_report',
-    resourceId: newReport.id,
-    details: { patientId: newReport.patientId, bodySystem: newReport.bodySystem },
-    ipAddress: req.ip,
-    userAgent: req.headers['user-agent'],
-    severity: 'info',
-    createdAt: new Date().toISOString()
-  });
-
-  res.status(201).json({ success: true, data: newReport, message: 'Diagnostic report created' });
-});
-
-// Update diagnostic report
-app.put('/doctor/diagnostic/reports/:id', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const index = mockDiagnosticReports.findIndex(r => r.id === req.params.id);
-  if (index === -1) {
-    return res.status(404).json({ success: false, error: 'Report not found' });
-  }
-
-  mockDiagnosticReports[index] = { ...mockDiagnosticReports[index], ...req.body, updatedAt: new Date().toISOString() };
-
-  res.json({ success: true, data: mockDiagnosticReports[index], message: 'Report updated' });
-});
-
-// ==================== EMERGENCY ACCESS ROUTES ====================
-
-// Get emergency reasons
-app.get('/doctor/emergency/reasons', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-  res.json({ success: true, data: mockEmergencyReasons });
-});
-
-// Request emergency access
-app.post('/doctor/emergency/request', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const { patientId, reason, justification, accessLevel } = req.body;
-
-  if (!patientId || !reason || !justification) {
-    return res.status(400).json({ success: false, error: 'Missing required fields' });
-  }
-
-  const patient = users.find(u => u.id === patientId && u.role === 'patient');
-  if (!patient) {
-    return res.status(404).json({ success: false, error: 'Patient not found' });
-  }
-
-  const emergencyRequest = {
-    id: `emerg_${Date.now()}`,
-    patientId,
-    doctorId: req.user.id,
-    doctorName: req.user.name,
-    hospital: 'Hospital',
-    department: 'Emergency',
-    reason,
-    justification,
-    requestedAt: new Date().toISOString(),
-    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-    status: 'requested',
-    accessLevel: accessLevel || 'full',
-    auditTrail: [{
-      id: `audit_${Date.now()}`,
-      action: 'EMERGENCY_ACCESS_REQUESTED',
-      performedBy: req.user.id,
-      performedAt: new Date().toISOString(),
-      details: { reason, justification, accessLevel: accessLevel || 'full' },
-      ipAddress: req.ip
-    }],
-    patientNotified: false,
-    patientConsent: 'unreachable'
-  };
-
-  emergencyAccessRequests.push(emergencyRequest);
-
-  // Audit log
-  auditLogs.push({
-    id: `audit_${Date.now()}`,
-    userId: req.user.id,
-    userRole: 'doctor',
-    action: 'REQUEST_EMERGENCY_ACCESS',
-    resource: 'emergency_access',
-    resourceId: emergencyRequest.id,
-    details: { patientId, reason, justification },
-    ipAddress: req.ip,
-    userAgent: req.headers['user-agent'],
-    severity: 'critical',
-    createdAt: new Date().toISOString()
-  });
-
-  res.status(201).json({ success: true, data: emergencyRequest, message: 'Emergency access requested' });
-});
-
-// Get emergency access requests (for doctor)
-app.get('/doctor/emergency/requests', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const requests = emergencyAccessRequests.filter(r => r.doctorId === req.user.id);
-  res.json({ success: true, data: requests });
-});
-
-// Get emergency access request details
-app.get('/doctor/emergency/requests/:id', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const request = emergencyAccessRequests.find(r => r.id === req.params.id);
-  if (!request) {
-    return res.status(404).json({ success: false, error: 'Emergency request not found' });
-  }
-
-  res.json({ success: true, data: request });
-});
-
-// Revoke emergency access
-app.post('/doctor/emergency/requests/:id/revoke', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const request = emergencyAccessRequests.find(r => r.id === req.params.id);
-  if (!request) {
-    return res.status(404).json({ success: false, error: 'Emergency request not found' });
-  }
-
-  if (request.doctorId !== req.user.id) {
-    return res.status(403).json({ success: false, error: 'Not authorized to revoke this request' });
-  }
-
-  request.status = 'revoked';
-  request.auditTrail.push({
-    id: `audit_${Date.now()}`,
-    action: 'EMERGENCY_ACCESS_REVOKED',
-    performedBy: req.user.id,
-    performedAt: new Date().toISOString(),
-    details: {},
-    ipAddress: req.ip
-  });
-
-  res.json({ success: true, data: request, message: 'Emergency access revoked' });
-});
-
-// Get patient files for emergency access (full access)
-app.get('/doctor/emergency/requests/:id/files', authenticateToken, (req, res) => {
-  if (req.user.role !== 'doctor') {
-    return res.status(403).json({ success: false, error: 'Doctor access required' });
-  }
-
-  const request = emergencyAccessRequests.find(r => r.id === req.params.id);
-  if (!request) {
-    return res.status(404).json({ success: false, error: 'Emergency request not found' });
-  }
-
-  if (request.status !== 'active' && request.status !== 'approved') {
-    return res.status(403).json({ success: false, error: 'Emergency access not active' });
-  }
-
-  // Return all patient files for emergency
-  const patientFiles = mockDiagnosticReports.filter(r => r.patientId === request.patientId);
-
-  request.auditTrail.push({
-    id: `audit_${Date.now()}`,
-    action: 'EMERGENCY_FILES_ACCESSED',
-    performedBy: req.user.id,
-    performedAt: new Date().toISOString(),
-    details: { fileCount: patientFiles.length },
-    ipAddress: req.ip
-  });
-
-  res.json({ success: true, data: patientFiles });
-});
+// ==================== PATIENT & DOCTOR ROUTES ====================
+// Real data with consent-scoped access: see routes/clinical.js
+const vault = createVault({ isProd: IS_PROD });
+const clinical = require('./routes/clinical')(app, { users, auditLogs, authenticateToken, IS_PROD, vault, newNfcCardId, rateLimit });
 
 // ==================== ADMIN ROUTES ====================
 
@@ -1026,11 +675,9 @@ app.get('/admin/stats', authenticateToken, requireAdmin, (req, res) => {
     totalPatients: users.filter(u => u.role === 'patient').length,
     totalDoctors: users.filter(u => u.role === 'doctor').length,
     totalAdmins: users.filter(u => u.role === 'admin').length,
-    pendingScreening: screeningRequests.filter(s => s.status === 'pending' || s.status === 'under_review').length,
-    activeEmergencyAccess: emergencyAccessRequests.filter(e => e.status === 'active' || e.status === 'approved').length,
-    totalFiles: mockDiagnosticReports.length,
-    totalAccessRequests: 0, // Would count from access requests
-    scansLast24h: 0,
+    pendingDoctors: users.filter(u => u.status === 'pending_verification').length,
+    ...screening.stats(),
+    ...clinical.stats(),
     systemHealth: 'healthy'
   };
   res.json({ success: true, data: stats });
@@ -1041,25 +688,29 @@ app.get('/admin/users', authenticateToken, requireAdmin, (req, res) => {
   const { role, status, page = 1, limit = 20 } = req.query;
 
   let filteredUsers = users.map(u => {
-    const { password, ...userWithoutPassword } = u;
+    const userWithoutPassword = publicUser(u);
     return userWithoutPassword;
   });
 
   if (role) {
     filteredUsers = filteredUsers.filter(u => u.role === role);
   }
+  if (status) {
+    filteredUsers = filteredUsers.filter(u => (u.status || 'active') === status);
+  }
 
-  const start = (page - 1) * limit;
-  const end = start + parseInt(limit);
+  const { page: pg, limit: lim } = parsePaging(page, limit);
+  const start = (pg - 1) * lim;
+  const end = start + lim;
 
   res.json({
     success: true,
     data: {
       data: filteredUsers.slice(start, end),
       total: filteredUsers.length,
-      page: parseInt(page),
-      limit: parseInt(limit),
-      totalPages: Math.ceil(filteredUsers.length / limit)
+      page: pg,
+      limit: lim,
+      totalPages: Math.ceil(filteredUsers.length / lim)
     }
   });
 });
@@ -1070,7 +721,7 @@ app.get('/admin/users/:id', authenticateToken, requireAdmin, (req, res) => {
   if (!user) {
     return res.status(404).json({ success: false, error: 'User not found' });
   }
-  const { password, ...userWithoutPassword } = user;
+  const userWithoutPassword = publicUser(user);
   res.json({ success: true, data: userWithoutPassword });
 });
 
@@ -1081,10 +732,15 @@ app.put('/admin/users/:id', authenticateToken, requireAdmin, (req, res) => {
     return res.status(404).json({ success: false, error: 'User not found' });
   }
 
-  const { password, ...updates } = req.body;
+  // Whitelist editable fields to prevent mass assignment (id, password, nfcCardId, etc.)
+  const updates = {};
+  if (typeof req.body.name === 'string' && req.body.name.trim().length >= 2 && req.body.name.length <= 100) updates.name = req.body.name.trim();
+  if (typeof req.body.phone === 'string' && /^\+?[0-9\s-]{7,20}$/.test(req.body.phone)) updates.phone = req.body.phone;
+  if (['patient', 'doctor', 'admin'].includes(req.body.role)) updates.role = req.body.role;
+  if (['active', 'suspended'].includes(req.body.status)) updates.status = req.body.status;
   users[index] = { ...users[index], ...updates, updatedAt: new Date().toISOString() };
 
-  const { password: _, ...userWithoutPassword } = users[index];
+  const userWithoutPassword = publicUser(users[index]);
   res.json({ success: true, data: userWithoutPassword, message: 'User updated' });
 });
 
@@ -1095,267 +751,16 @@ app.delete('/admin/users/:id', authenticateToken, requireAdmin, (req, res) => {
     return res.status(404).json({ success: false, error: 'User not found' });
   }
 
+  if (users[index].id === req.user.id) {
+    return res.status(400).json({ success: false, error: 'You cannot delete your own account' });
+  }
+
   users.splice(index, 1);
   res.json({ success: true, message: 'User deleted' });
 });
 
-// ==================== SCREENING ROUTES ====================
-
-// Generate CAPTCHA challenge
-app.get('/auth/captcha', (req, res) => {
-  const challengeId = `captcha_${Date.now()}`;
-  const type = 'math';
-  const num1 = Math.floor(Math.random() * 10) + 1;
-  const num2 = Math.floor(Math.random() * 10) + 1;
-  const answer = (num1 + num2).toString();
-  const challenge = `${num1} + ${num2} = ?`;
-
-  const captcha = {
-    id: challengeId,
-    type,
-    challenge,
-    answer,
-    expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString()
-  };
-
-  captchaChallenges.push(captcha);
-
-  // Clean old captchas
-  const now = new Date().toISOString();
-  const validCaptchas = captchaChallenges.filter(c => c.expiresAt > now);
-  captchaChallenges.length = 0;
-  captchaChallenges.push(...validCaptchas);
-
-  res.json({
-    success: true,
-    data: {
-      id: challengeId,
-      type,
-      challenge,
-      expiresAt: captcha.expiresAt
-    }
-  });
-});
-
-// Verify CAPTCHA
-app.post('/auth/captcha/verify', (req, res) => {
-  const { captchaId, answer } = req.body;
-
-  const captcha = captchaChallenges.find(c => c.id === captchaId);
-  if (!captcha) {
-    return res.status(400).json({ success: false, error: 'Invalid or expired CAPTCHA' });
-  }
-
-  if (captcha.expiresAt < new Date().toISOString()) {
-    return res.status(400).json({ success: false, error: 'CAPTCHA expired' });
-  }
-
-  const valid = captcha.answer === answer.toString();
-
-  // Remove used captcha
-  const index = captchaChallenges.indexOf(captcha);
-  if (index > -1) captchaChallenges.splice(index, 1);
-
-  res.json({ success: true, data: { valid }, message: valid ? 'CAPTCHA verified' : 'Incorrect answer' });
-});
-
-// Submit screening request (patient registration with verification)
-app.post('/auth/screening/submit', async (req, res) => {
-  try {
-    const {
-      name, email, password, phone, dateOfBirth,
-      governmentId, selfieUrl, captchaId, captchaAnswer
-    } = req.body;
-
-    // Validate required fields
-    if (!name || !email || !password || !phone || !dateOfBirth || !governmentId || !selfieUrl || !captchaId || !captchaAnswer) {
-      return res.status(400).json({ success: false, error: 'Missing required fields' });
-    }
-
-    // Verify CAPTCHA
-    const captcha = captchaChallenges.find(c => c.id === captchaId);
-    if (!captcha || captcha.answer !== captchaAnswer.toString() || captcha.expiresAt < new Date().toISOString()) {
-      return res.status(400).json({ success: false, error: 'Invalid CAPTCHA' });
-    }
-
-    // Remove used captcha
-    const captchaIndex = captchaChallenges.indexOf(captcha);
-    if (captchaIndex > -1) captchaChallenges.splice(captchaIndex, 1);
-
-    // Check if email already exists
-    const existingUser = users.find(u => u.email === email);
-    if (existingUser) {
-      return res.status(409).json({ success: false, error: 'Email already registered' });
-    }
-
-    // Calculate risk score (simple heuristic)
-    let riskScore = 0;
-    const emailDomain = email.split('@')[1];
-    const suspiciousDomains = ['tempmail.com', '10minutemail.com', 'guerrillamail.com'];
-    if (suspiciousDomains.includes(emailDomain)) riskScore += 30;
-    if (password.length < 10) riskScore += 10;
-    if (!phone.match(/^\+?[1-9]\d{9,14}$/)) riskScore += 15;
-
-    // Hash password
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    // Create screening request
-    const screeningRequest = {
-      id: `screen_${Date.now()}`,
-      userId: `usr_${Date.now()}`, // temporary ID
-      email,
-      name,
-      phone,
-      dateOfBirth,
-      governmentId: {
-        type: governmentId.type,
-        number: governmentId.number.replace(/\d(?=\d{4})/g, '*'), // mask all but last 4
-        documentUrl: governmentId.documentUrl,
-        verified: false
-      },
-      selfieUrl,
-      livenessCheck: {
-        passed: true, // In real app, use face recognition service
-        score: 0.95,
-        checkedAt: new Date().toISOString()
-      },
-      emailVerified: false,
-      phoneVerified: false,
-      captchaPassed: true,
-      riskScore: Math.min(riskScore, 100),
-      status: riskScore > 50 ? 'flagged_suspicious' : 'pending',
-      submittedAt: new Date().toISOString()
-    };
-
-    screeningRequests.push(screeningRequest);
-
-    // Audit log
-    auditLogs.push({
-      id: `audit_${Date.now()}`,
-      userId: screeningRequest.userId,
-      userRole: 'patient',
-      action: 'SCREENING_SUBMITTED',
-      resource: 'screening_request',
-      resourceId: screeningRequest.id,
-      details: { email, riskScore: screeningRequest.riskScore },
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-      severity: 'info',
-      createdAt: new Date().toISOString()
-    });
-
-    res.status(201).json({
-      success: true,
-      data: {
-        screeningId: screeningRequest.id,
-        status: screeningRequest.status,
-        message: screeningRequest.status === 'flagged_suspicious'
-          ? 'Registration submitted for manual review'
-          : 'Registration submitted successfully'
-      }
-    });
-  } catch (error) {
-    console.error('Screening submit error:', error);
-    res.status(500).json({ success: false, error: 'Screening submission failed' });
-  }
-});
-
-// Get screening queue (admin)
-app.get('/admin/screening', authenticateToken, requireAdmin, (req, res) => {
-  const { status, page = 1, limit = 20 } = req.query;
-
-  let filtered = [...screeningRequests];
-  if (status) {
-    filtered = filtered.filter(s => s.status === status);
-  }
-
-  // Sort by submittedAt descending
-  filtered.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
-
-  const start = (page - 1) * limit;
-  const end = start + parseInt(limit);
-
-  res.json({
-    success: true,
-    data: {
-      data: filtered.slice(start, end),
-      total: filtered.length,
-      page: parseInt(page),
-      limit: parseInt(limit),
-      totalPages: Math.ceil(filtered.length / limit)
-    }
-  });
-});
-
-// Get screening request details (admin)
-app.get('/admin/screening/:id', authenticateToken, requireAdmin, (req, res) => {
-  const request = screeningRequests.find(s => s.id === req.params.id);
-  if (!request) {
-    return res.status(404).json({ success: false, error: 'Screening request not found' });
-  }
-  res.json({ success: true, data: request });
-});
-
-// Review screening request (admin)
-app.post('/admin/screening/:id/review', authenticateToken, requireAdmin, (req, res) => {
-  const { action, notes, rejectionReason } = req.body; // action: 'approve' | 'reject' | 'request_info'
-
-  const request = screeningRequests.find(s => s.id === req.params.id);
-  if (!request) {
-    return res.status(404).json({ success: false, error: 'Screening request not found' });
-  }
-
-  if (action === 'approve') {
-    // Create actual user account
-    const hashedPassword = '$2a$10$mock'; // In real app, would need password from secure storage
-
-    const user = {
-      id: request.userId,
-      name: request.name,
-      email: request.email,
-      password: hashedPassword,
-      phone: request.phone,
-      role: 'patient',
-      nfcCardId: `NFC-${Math.random().toString(36).substr(2, 8).toUpperCase()}`,
-      avatar: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    users.push(user);
-    request.status = 'approved';
-    request.reviewedAt = new Date().toISOString();
-    request.reviewedBy = req.user.id;
-    request.reviewNotes = notes;
-  } else if (action === 'reject') {
-    request.status = 'rejected';
-    request.reviewedAt = new Date().toISOString();
-    request.reviewedBy = req.user.id;
-    request.rejectionReason = rejectionReason;
-  } else if (action === 'request_info') {
-    request.status = 'requires_additional_info';
-    request.reviewedAt = new Date().toISOString();
-    request.reviewedBy = req.user.id;
-    request.reviewNotes = notes;
-  }
-
-  // Audit log
-  auditLogs.push({
-    id: `audit_${Date.now()}`,
-    userId: req.user.id,
-    userRole: 'admin',
-    action: `SCREENING_${action.toUpperCase()}`,
-    resource: 'screening_request',
-    resourceId: request.id,
-    details: { patientEmail: request.email, action, notes, rejectionReason },
-    ipAddress: req.ip,
-    userAgent: req.headers['user-agent'],
-    severity: action === 'approve' ? 'info' : 'warning',
-    createdAt: new Date().toISOString()
-  });
-
-  res.json({ success: true, data: request, message: `Screening request ${action}d` });
-});
+// ==================== SCREENING (self-registration + admin review) ====================
+const screening = require('./routes/screening')(app, { users, auditLogs, authenticateToken, requireAdmin, IS_PROD, vault, rateLimit, newNfcCardId, EMAIL_RE, JWT_SECRET });
 
 // ==================== AUDIT LOGS ====================
 
@@ -1370,17 +775,18 @@ app.get('/admin/audit-logs', authenticateToken, requireAdmin, (req, res) => {
   // Sort by createdAt descending
   filtered.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
-  const start = (page - 1) * limit;
-  const end = start + parseInt(limit);
+  const { page: pg, limit: lim } = parsePaging(page, limit);
+  const start = (pg - 1) * lim;
+  const end = start + lim;
 
   res.json({
     success: true,
     data: {
       data: filtered.slice(start, end),
       total: filtered.length,
-      page: parseInt(page),
-      limit: parseInt(limit),
-      totalPages: Math.ceil(filtered.length / limit)
+      page: pg,
+      limit: lim,
+      totalPages: Math.ceil(filtered.length / lim)
     }
   });
 });
@@ -1390,18 +796,51 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// Optional admin bootstrap from environment (no credentials in source)
+if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+  const adminEmail = process.env.ADMIN_EMAIL.trim().toLowerCase();
+  if (process.env.ADMIN_PASSWORD.length < 12) {
+    console.error('ADMIN_PASSWORD must be at least 12 characters; admin not created');
+  } else if (!users.some(u => u.email === adminEmail)) {
+    users.push({
+      id: `usr_${crypto.randomUUID()}`,
+      name: 'Administrator',
+      email: adminEmail,
+      password: bcrypt.hashSync(process.env.ADMIN_PASSWORD, 12),
+      phone: null,
+      role: 'admin',
+      nfcCardId: null,
+      avatar: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+    console.log(`Admin account bootstrapped for ${adminEmail}`);
+  }
+}
+
+// 404 for unknown routes
+app.use((req, res) => {
+  res.status(404).json({ success: false, error: 'Not found' });
+});
+
+// Central error handler: log details server-side, never leak stack traces or internals
+app.use((err, req, res, next) => {
+  if (err.name === 'MulterError') {
+    const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    return res.status(status).json({ success: false, error: err.code === 'LIMIT_FILE_SIZE' ? 'File too large (max 10 MB)' : 'Invalid upload' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, error: 'Request too large' });
+  }
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ success: false, error: 'Malformed JSON' });
+  }
+  const errorId = crypto.randomUUID();
+  console.error(`[${errorId}]`, IS_PROD ? err.message : err);
+  res.status(500).json({ success: false, error: 'Internal server error', errorId });
+});
+
 app.listen(PORT, () => {
-  console.log(`🏥 Healthcare NFC Mock API running on http://localhost:${PORT}`);
-  console.log(`📝 Test endpoints:`);
-  console.log(`   POST http://localhost:${PORT}/auth/register`);
-  console.log(`   POST http://localhost:${PORT}/auth/login`);
-  console.log(`   GET  http://localhost:${PORT}/patient/files`);
-  console.log(`   GET  http://localhost:${PORT}/patient/access-requests`);
-  console.log(`   POST http://localhost:${PORT}/doctor/scan`);
-  console.log(`   GET  http://localhost:${PORT}/doctor/diagnostic/body-parts`);
-  console.log(`   GET  http://localhost:${PORT}/doctor/diagnostic/reports`);
-  console.log(`   POST http://localhost:${PORT}/doctor/emergency/request`);
-  console.log(`   GET  http://localhost:${PORT}/admin/stats`);
-  console.log(`   GET  http://localhost:${PORT}/admin/screening`);
-  console.log(`   GET  http://localhost:${PORT}/auth/captcha`);
+  console.log(`Healthcare NFC API running on http://localhost:${PORT}`);
+  if (!IS_PROD) console.log('Development mode: OTP and verification codes are printed to this console.');
 });

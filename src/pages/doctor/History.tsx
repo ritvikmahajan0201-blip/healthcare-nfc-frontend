@@ -35,14 +35,13 @@ import toast from 'react-hot-toast'
 interface ScanRecord {
   id: string
   patientName: string
-  patientAge: number
-  patientGender: string
+  purposeLabel: string
+  nfcCardId: string
   scannedAt: string
   location?: string
   deviceInfo?: string
   accessRequestId?: string
   status: 'completed' | 'failed' | 'pending'
-  filesAccessed?: number
 }
 
 export function DoctorHistory() {
@@ -66,22 +65,26 @@ export function DoctorHistory() {
 
   const loadScanHistory = async () => {
     try {
-      const response = await doctorApi.getScanHistory()
+      const [response, reqs] = await Promise.all([doctorApi.getScanHistory(), doctorApi.getAccessRequests()])
       if (response.success && response.data) {
         setNFCScanEvents(response.data)
-        // Transform to display format with mock patient data
-        const transformedScans: ScanRecord[] = response.data.map((event, index) => ({
-          id: event.id,
-          patientName: `Patient ${index + 1}`,
-          patientAge: 25 + (index * 7) % 50,
-          patientGender: index % 2 === 0 ? 'Male' : 'Female',
-          scannedAt: event.scannedAt,
-          location: event.location,
-          deviceInfo: event.deviceInfo,
-          accessRequestId: event.accessRequestId,
-          status: event.accessRequestId ? 'completed' : 'failed',
-          filesAccessed: event.accessRequestId ? Math.floor(Math.random() * 5) + 1 : 0,
-        }))
+        const byId = new Map((reqs.data ?? []).map((r) => [r.id, r]))
+        // Outcome of each scan comes from the access request it created
+        const transformedScans: ScanRecord[] = response.data.map((event) => {
+          const req = event.accessRequestId ? byId.get(event.accessRequestId) : undefined
+          const st = req?.status
+          return {
+            id: event.id,
+            patientName: req?.patientName ?? event.patientName ?? 'Unknown patient',
+            purposeLabel: (req?.purpose ?? event.purpose) === 'emergency' ? 'Emergency' : 'Diagnostic',
+            nfcCardId: event.nfcCardId,
+            scannedAt: event.scannedAt,
+            location: event.location,
+            deviceInfo: event.deviceInfo,
+            accessRequestId: event.accessRequestId,
+            status: st === 'approved' ? 'completed' : st === 'pending' || st === 'otp_sent' ? 'pending' : 'failed',
+          }
+        })
         setScans(transformedScans)
       }
     } catch (error) {
@@ -107,8 +110,8 @@ export function DoctorHistory() {
 
   const stats = [
     { label: 'Total Scans', value: scans.length, icon: Wifi, color: 'text-medical-600 bg-medical-100' },
-    { label: 'Successful', value: scans.filter(s => s.status === 'completed').length, icon: CheckCircle, color: 'text-green-600 bg-green-100' },
-    { label: 'Failed', value: scans.filter(s => s.status === 'failed').length, icon: XCircle, color: 'text-red-600 bg-red-100' },
+    { label: 'Approved', value: scans.filter(s => s.status === 'completed').length, icon: CheckCircle, color: 'text-green-600 bg-green-100' },
+    { label: 'Declined / expired', value: scans.filter(s => s.status === 'failed').length, icon: XCircle, color: 'text-red-600 bg-red-100' },
     { label: 'Unique Patients', value: new Set(scans.map(s => s.patientName)).size, icon: User, color: 'text-purple-600 bg-purple-100' },
   ]
 
@@ -218,7 +221,7 @@ export function DoctorHistory() {
                       <th className="text-left p-3 font-medium text-gray-500">Date & Time</th>
                       <th className="text-left p-3 font-medium text-gray-500">Location</th>
                       <th className="text-left p-3 font-medium text-gray-500">Status</th>
-                      <th className="text-left p-3 font-medium text-gray-500">Files</th>
+                      <th className="text-left p-3 font-medium text-gray-500">Type</th>
                       <th className="text-right p-3 font-medium text-gray-500">Actions</th>
                     </tr>
                   </thead>
@@ -233,7 +236,7 @@ export function DoctorHistory() {
                             <div>
                               <p className="font-medium text-gray-900">{scan.patientName}</p>
                               <p className="text-sm text-gray-500">
-                                {scan.patientAge} years • {scan.patientGender}
+                                {scan.purposeLabel} • {scan.nfcCardId}
                               </p>
                             </div>
                           </div>
@@ -257,9 +260,7 @@ export function DoctorHistory() {
                           <StatusBadge status={scan.status} />
                         </td>
                         <td className="p-3">
-                          <span className={cn('font-medium', scan.filesAccessed && scan.filesAccessed > 0 ? 'text-primary-600' : 'text-gray-500')}>
-                            {scan.filesAccessed || 0} file{scan.filesAccessed !== 1 ? 's' : ''}
-                          </span>
+                          <span className={cn('font-medium', scan.purposeLabel === 'Emergency' ? 'text-red-600' : 'text-medical-600')}>{scan.purposeLabel}</span>
                         </td>
                         <td className="p-3 text-right">
                           <Dropdown
@@ -336,14 +337,13 @@ interface ScanDetailModalProps {
   scan: {
     id: string
     patientName: string
-    patientAge: number
-    patientGender: string
+    purposeLabel: string
+    nfcCardId: string
     scannedAt: string
     location?: string
     deviceInfo?: string
     accessRequestId?: string
     status: string
-    filesAccessed?: number
   } | null
 }
 
@@ -365,7 +365,7 @@ function ScanDetailModal({ isOpen, onClose, scan }: ScanDetailModalProps) {
             </div>
             <div>
               <h3 className="text-lg font-semibold text-gray-900">{scan.patientName}</h3>
-              <p className="text-gray-500">{scan.patientAge} years • {scan.patientGender}</p>
+              <p className="text-gray-500">{scan.purposeLabel} • {scan.nfcCardId}</p>
             </div>
           </div>
           <StatusBadge status={scan.status} />
@@ -378,7 +378,7 @@ function ScanDetailModal({ isOpen, onClose, scan }: ScanDetailModalProps) {
             <DetailItem label="Relative Time" value={formatRelativeTime(scan.scannedAt)} />
             <DetailItem label="Location" value={scan.location || 'Not specified'} icon={<MapPin className="w-4 h-4" />} />
             <DetailItem label="Device Info" value={scan.deviceInfo || 'Not available'} icon={<Wifi className="w-4 h-4" />} />
-            <DetailItem label="Files Accessed" value={`${scan.filesAccessed || 0} file(s)`} icon={<FileText className="w-4 h-4" />} />
+            <DetailItem label="Request type" value={scan.purposeLabel} icon={<FileText className="w-4 h-4" />} />
             {scan.accessRequestId && (
               <DetailItem label="Access Request ID" value={scan.accessRequestId} icon={<Key className="w-4 h-4" />} />
             )}

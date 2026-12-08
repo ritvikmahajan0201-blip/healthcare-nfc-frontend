@@ -1,658 +1,324 @@
-import { useState, useEffect, useRef } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import {
-  Shield,
-  UserCheck,
-  FileText,
-  Camera,
-  Mail,
-  Phone,
-  Lock,
-  AlertCircle,
-  CheckCircle,
-  XCircle,
-  Loader2,
-  RefreshCw,
-  Eye,
-  EyeOff,
-} from 'lucide-react'
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/Card'
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import toast from 'react-hot-toast'
+import { User, IdCard, Camera, ClipboardCheck, CheckCircle, FileText, RefreshCw, ShieldCheck, Eye, EyeOff } from 'lucide-react'
+import { Card } from '../../components/ui/Card'
 import { Button } from '../../components/ui/Button'
 import { Input } from '../../components/ui/Input'
-import { Badge } from '../../components/ui/Badge'
-import { Tabs, TabList, TabTrigger, TabPanels, TabPanel } from '../../components/ui/Tabs'
-import { Modal } from '../../components/ui/Modal'
-import { useAuthStore } from '../../stores/authStore'
+import { VerifiedField } from '../../components/auth/VerifiedField'
+import { SelfieCapture } from '../../components/auth/SelfieCapture'
 import { authScreeningApi } from '../../lib/api'
-import { cn } from '../../lib/utils'
-import toast from 'react-hot-toast'
+import { ID_TYPES, normalizeId, validateId } from '../../lib/idValidation'
+import { cn, formatFileSize } from '../../lib/utils'
+import type { GovernmentIdType } from '../../types'
 
-type ScreeningStep = 'captcha' | 'personal' | 'documents' | 'selfie' | 'review' | 'complete'
+type Step = 'account' | 'identity' | 'selfie' | 'review' | 'done'
 
-interface ScreeningData {
-  name: string
-  email: string
-  password: string
-  confirmPassword: string
-  phone: string
-  dateOfBirth: string
-  governmentId: {
-    type: 'aadhaar' | 'passport' | 'drivers_license' | 'national_id'
-    number: string
-    documentUrl: string
-  }
-  selfieUrl: string
-  captchaId: string
-  captchaAnswer: string
+const STEPS: { id: Exclude<Step, 'done'>; title: string; icon: typeof User }[] = [
+  { id: 'account', title: 'Account', icon: User },
+  { id: 'identity', title: 'ID', icon: IdCard },
+  { id: 'selfie', title: 'Selfie', icon: Camera },
+  { id: 'review', title: 'Submit', icon: ClipboardCheck },
+]
+
+const MAX_MB = 10
+
+function passwordError(p: string): string | null {
+  if (p.length < 10) return 'At least 10 characters'
+  if (!/[a-z]/.test(p) || !/[A-Z]/.test(p) || !/\d/.test(p)) return 'Use upper and lower case letters and a number'
+  return null
 }
 
-const ID_TYPES = [
-  { value: 'aadhaar', label: 'Aadhaar Card' },
-  { value: 'passport', label: 'Passport' },
-  { value: 'drivers_license', label: "Driver's License" },
-  { value: 'national_id', label: 'National ID' },
-]
-
-const STEPS: { id: ScreeningStep; title: string; icon: React.ComponentType<{ className?: string }>; description: string }[] = [
-  { id: 'captcha', title: 'Verification', icon: Shield, description: 'Complete CAPTCHA to prove you are human' },
-  { id: 'personal', title: 'Personal Info', icon: UserCheck, description: 'Enter your personal details' },
-  { id: 'documents', title: 'ID Document', icon: FileText, description: 'Upload government-issued ID' },
-  { id: 'selfie', title: 'Selfie', icon: Camera, description: 'Take a selfie for liveness check' },
-  { id: 'review', title: 'Review', icon: CheckCircle, description: 'Review and submit your application' },
-  { id: 'complete', title: 'Complete', icon: Shield, description: 'Application submitted successfully' },
-]
+function ageFrom(dob: string): number {
+  const d = new Date(dob)
+  return Number.isNaN(d.getTime()) ? -1 : (Date.now() - d.getTime()) / (365.25 * 24 * 3600e3)
+}
 
 export function ScreeningPage() {
-  const navigate = useNavigate()
-  const { setUser, setToken, setRefreshToken } = useAuthStore()
-
-  const [currentStep, setCurrentStep] = useState<ScreeningStep>('captcha')
-  const [stepIndex, setStepIndex] = useState(0)
-  const [isLoading, setIsLoading] = useState(false)
-  const [captcha, setCaptcha] = useState<{ id: string; challenge: string; expiresAt: string } | null>(null)
-  const [showPassword, setShowPassword] = useState(false)
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
-  const [idDocumentPreview, setIdDocumentPreview] = useState<string | null>(null)
-  const [selfiePreview, setSelfiePreview] = useState<string | null>(null)
+  const [step, setStep] = useState<Step>('account')
   const [errors, setErrors] = useState<Record<string, string>>({})
 
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const cameraInputRef = useRef<HTMLInputElement>(null)
+  // account
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [emailProof, setEmailProof] = useState<string | null>(null)
+  const [phone, setPhone] = useState('')
+  const [phoneProof, setPhoneProof] = useState<string | null>(null)
+  const [dob, setDob] = useState('')
+  const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
 
-  const screeningData: ScreeningData = {
-    name: '',
-    email: '',
-    password: '',
-    confirmPassword: '',
-    phone: '',
-    dateOfBirth: '',
-    governmentId: { type: 'aadhaar', number: '', documentUrl: '' },
-    selfieUrl: '',
-    captchaId: '',
-    captchaAnswer: '',
-  }
+  // identity
+  const [idType, setIdType] = useState<GovernmentIdType>('aadhaar')
+  const [idNumber, setIdNumber] = useState('')
+  const [idFile, setIdFile] = useState<File | null>(null)
+  const idFileRef = useRef<HTMLInputElement>(null)
 
-  // Load CAPTCHA on mount
-  useEffect(() => {
-    loadCaptcha()
-  }, [])
+  // selfie
+  const [selfie, setSelfie] = useState<File | null>(null)
+
+  // review
+  const [captcha, setCaptcha] = useState<{ id: string; challenge: string } | null>(null)
+  const [captchaAnswer, setCaptchaAnswer] = useState('')
+  const [consent, setConsent] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
 
   const loadCaptcha = async () => {
     try {
-      const response = await authScreeningApi.getCaptcha()
-      if (response.success && response.data) {
-        setCaptcha({ id: response.data.id, challenge: response.data.challenge, expiresAt: response.data.expiresAt })
-        screeningData.captchaId = response.data.id
-      }
-    } catch (error) {
-      toast.error('Failed to load CAPTCHA')
+      const res = await authScreeningApi.getCaptcha()
+      if (res.data) setCaptcha({ id: res.data.id, challenge: res.data.challenge })
+      setCaptchaAnswer('')
+    } catch {
+      toast.error('Could not load the check. Try again.')
     }
   }
 
-  const validateStep = (step: ScreeningStep): boolean => {
-    const newErrors: Record<string, string> = {}
+  useEffect(() => {
+    if (step === 'review' && !captcha) loadCaptcha()
+  }, [step, captcha])
 
-    switch (step) {
-      case 'captcha':
-        if (!screeningData.captchaAnswer) {
-          newErrors.captchaAnswer = 'Please enter the CAPTCHA answer'
-        }
-        break
-      case 'personal':
-        if (!screeningData.name.trim()) newErrors.name = 'Full name is required'
-        if (!screeningData.email.trim()) newErrors.email = 'Email is required'
-        else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(screeningData.email)) newErrors.email = 'Invalid email format'
-        if (!screeningData.password) newErrors.password = 'Password is required'
-        else if (screeningData.password.length < 8) newErrors.password = 'Password must be at least 8 characters'
-        if (screeningData.password !== screeningData.confirmPassword) newErrors.confirmPassword = 'Passwords do not match'
-        if (!screeningData.phone.trim()) newErrors.phone = 'Phone number is required'
-        else if (!/^\+?[1-9]\d{9,14}$/.test(screeningData.phone)) newErrors.phone = 'Invalid phone format (include country code)'
-        if (!screeningData.dateOfBirth) newErrors.dateOfBirth = 'Date of birth is required'
-        else {
-          const dob = new Date(screeningData.dateOfBirth)
-          const today = new Date()
-          const age = today.getFullYear() - dob.getFullYear()
-          if (age < 18) newErrors.dateOfBirth = 'Must be at least 18 years old'
-        }
-        break
-      case 'documents':
-        if (!screeningData.governmentId.number.trim()) newErrors.govIdNumber = 'ID number is required'
-        if (!idDocumentPreview) newErrors.govIdDocument = 'Please upload your ID document'
-        break
-      case 'selfie':
-        if (!selfiePreview) newErrors.selfie = 'Please take a selfie for liveness verification'
-        break
+  const idType_ = ID_TYPES.find((t) => t.value === idType)!
+  const idError = idNumber ? validateId(idType, idNumber) : null
+
+  const validate = (s: Step): boolean => {
+    const e: Record<string, string> = {}
+    if (s === 'account') {
+      if (name.trim().length < 2) e.name = 'Enter your full name as on your ID'
+      if (!emailProof) e.email = 'Verify your email with the code we send'
+      if (!phoneProof) e.phone = 'Verify your phone with the code we send'
+      const age = ageFrom(dob)
+      if (age < 0) e.dob = 'Enter your date of birth'
+      else if (age < 18) e.dob = 'You must be 18 or older to register yourself'
+      const pe = passwordError(password)
+      if (pe) e.password = pe
     }
-
-    setErrors(newErrors)
-    return Object.keys(newErrors).length === 0
+    if (s === 'identity') {
+      const ve = validateId(idType, idNumber)
+      if (ve) e.idNumber = ve
+      if (!idFile) e.idFile = 'Upload a photo or PDF of your ID'
+    }
+    if (s === 'selfie' && !selfie) e.selfie = 'Take or upload a selfie'
+    if (s === 'review') {
+      if (!captchaAnswer.trim()) e.captcha = 'Answer the question'
+      if (!consent) e.consent = 'Please confirm'
+    }
+    setErrors(e)
+    return Object.keys(e).length === 0
   }
 
-  const handleNext = () => {
-    if (validateStep(currentStep)) {
-      if (stepIndex < STEPS.length - 1) {
-        setStepIndex(stepIndex + 1)
-        setCurrentStep(STEPS[stepIndex + 1].id)
-      }
-    }
+  const order: Step[] = ['account', 'identity', 'selfie', 'review']
+  const next = () => {
+    if (!validate(step)) return
+    setStep(order[order.indexOf(step) + 1])
+  }
+  const back = () => setStep(order[Math.max(0, order.indexOf(step) - 1)])
+
+  const pickIdFile = (f: File | undefined) => {
+    if (!f) return
+    if (f.size > MAX_MB * 1024 * 1024) return setErrors((e) => ({ ...e, idFile: `Larger than ${MAX_MB} MB` }))
+    if (!/\.(pdf|png|jpe?g)$/i.test(f.name)) return setErrors((e) => ({ ...e, idFile: 'Use a PDF, PNG or JPEG' }))
+    setErrors((e) => ({ ...e, idFile: '' }))
+    setIdFile(f)
   }
 
-  const handleBack = () => {
-    if (stepIndex > 0) {
-      setStepIndex(stepIndex - 1)
-      setCurrentStep(STEPS[stepIndex - 1].id)
-    }
-  }
+  const submit = async () => {
+    if (!validate('review') || !captcha || !idFile || !selfie || !emailProof || !phoneProof) return
+    const form = new FormData()
+    form.append('name', name.trim())
+    form.append('email', email.trim())
+    form.append('phone', phone.trim())
+    form.append('password', password)
+    form.append('dateOfBirth', dob)
+    form.append('idType', idType)
+    form.append('idNumber', normalizeId(idType, idNumber))
+    form.append('emailVerificationId', emailProof)
+    form.append('phoneVerificationId', phoneProof)
+    form.append('captchaId', captcha.id)
+    form.append('captchaAnswer', captchaAnswer.trim())
+    form.append('idDocument', idFile)
+    form.append('selfie', selfie)
 
-  const handleSubmit = async () => {
-    if (!validateStep('review')) return
-
-    setIsLoading(true)
+    setSubmitting(true)
     try {
-      // Convert base64 images to mock URLs (in real app, upload to storage)
-      const documentUrl = idDocumentPreview || 'mock://id-document'
-      const selfieUrl = selfiePreview || 'mock://selfie'
-
-      const response = await authScreeningApi.submitScreening({
-        name: screeningData.name,
-        email: screeningData.email,
-        password: screeningData.password,
-        phone: screeningData.phone,
-        dateOfBirth: screeningData.dateOfBirth,
-        governmentId: {
-          type: screeningData.governmentId.type,
-          number: screeningData.governmentId.number,
-          documentUrl,
-        },
-        selfieUrl,
-        captchaId: screeningData.captchaId,
-        captchaAnswer: screeningData.captchaAnswer,
-      })
-
-      if (response.success && response.data) {
-        setCurrentStep('complete')
-
-        if (response.data.status === 'approved') {
-          // Auto-login if approved
-          // In real app, would need to call login API
-          toast.success('Registration approved! Redirecting to login...')
-          setTimeout(() => navigate('/login'), 2000)
-        } else {
-          toast.success(response.data.message || 'Application submitted for review')
-        }
-      }
-    } catch (error: unknown) {
-      const err = error as { response?: { data?: { error?: string } } }
-      toast.error(err.response?.data?.error || 'Submission failed. Please try again.')
+      await authScreeningApi.submitScreening(form)
+      setPassword('')
+      setStep('done')
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Submission failed'
+      toast.error(msg)
+      // Captcha is single-use: always fetch a new one after a failed attempt
+      setCaptcha(null)
+      if (/verify your email/i.test(msg)) { setEmailProof(null); setStep('account') }
+      if (/verify your phone/i.test(msg)) { setPhoneProof(null); setStep('account') }
     } finally {
-      setIsLoading(false)
+      setSubmitting(false)
     }
   }
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, type: 'document' | 'selfie') => {
-    const file = e.target.files?.[0]
-    if (!file) return
-
-    // Validate file
-    if (file.size > 10 * 1024 * 1024) {
-      toast.error('File size must be less than 10MB')
-      return
-    }
-    if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
-      toast.error('Please upload an image or PDF')
-      return
-    }
-
-    const reader = new FileReader()
-    reader.onload = (event) => {
-      const result = event.target?.result as string
-      if (type === 'document') {
-        setIdDocumentPreview(result)
-        screeningData.governmentId.documentUrl = result
-      } else {
-        setSelfiePreview(result)
-        screeningData.selfieUrl = result
-      }
-    }
-    reader.readAsDataURL(file)
+  if (step === 'done') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
+        <Card className="max-w-md w-full p-8 text-center space-y-4">
+          <CheckCircle className="mx-auto w-14 h-14 text-green-600" />
+          <h1 className="text-2xl font-display font-bold text-gray-900">Application submitted</h1>
+          <p className="text-gray-600">
+            Your email and phone are verified. An administrator will now check your ID document against your selfie.
+            You can sign in once you're approved.
+          </p>
+          <Link to="/login"><Button className="w-full">Go to sign in</Button></Link>
+        </Card>
+      </div>
+    )
   }
 
-  const handleCameraCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
-    handleFileUpload(e, 'selfie')
-  }
+  const current = order.indexOf(step)
 
-  const renderStepContent = () => {
-    switch (currentStep) {
-      case 'captcha':
-        return (
-          <div className="space-y-6 text-center">
-            <div className="mx-auto w-20 h-20 rounded-2xl bg-medical-100 flex items-center justify-center">
-              <Shield className="w-10 h-10 text-medical-600" />
-            </div>
-            <h3 className="text-xl font-semibold text-gray-900">Human Verification</h3>
-            <p className="text-gray-600">Please solve the CAPTCHA to continue</p>
+  return (
+    <div className="min-h-screen bg-gray-50 py-10 px-4">
+      <div className="max-w-xl mx-auto space-y-6">
+        <div className="text-center">
+          <h1 className="text-3xl font-display font-bold text-gray-900">Register as a patient</h1>
+          <p className="mt-2 text-gray-600">We verify every patient so medical records can't be opened under a fake identity.</p>
+        </div>
 
-            {captcha && (
-              <Card className="p-6 bg-medical-50 border-medical-200">
-                <div className="text-4xl font-mono font-bold text-medical-700 letter-spacing-wider mb-4">
-                  {captcha.challenge}
-                </div>
-                <Input
-                  placeholder="Enter answer"
-                  value={screeningData.captchaAnswer}
-                  onChange={(e) => { screeningData.captchaAnswer = e.target.value; setErrors({}) }}
-                  error={errors.captchaAnswer}
-                  autoComplete="off"
-                  className="max-w-xs mx-auto text-center text-2xl font-mono tracking-widest"
-                />
-                <p className="text-xs text-gray-500 mt-2">Answer the math question above</p>
-              </Card>
-            )}
+        <ol className="flex items-center justify-between" aria-label="Progress">
+          {STEPS.map((s, i) => (
+            <li key={s.id} className="flex-1 flex flex-col items-center gap-1">
+              <span
+                className={cn(
+                  'w-10 h-10 rounded-full flex items-center justify-center',
+                  i < current ? 'bg-green-100 text-green-700' : i === current ? 'bg-medical-600 text-white' : 'bg-gray-200 text-gray-500'
+                )}
+                aria-current={i === current ? 'step' : undefined}
+              >
+                {i < current ? <CheckCircle className="w-5 h-5" /> : <s.icon className="w-5 h-5" />}
+              </span>
+              <span className={cn('text-xs', i === current ? 'text-gray-900 font-medium' : 'text-gray-500')}>{s.title}</span>
+            </li>
+          ))}
+        </ol>
 
-            <Button onClick={handleNext} disabled={isLoading} className="w-full md:w-auto">
-              Continue
-            </Button>
-          </div>
-        )
-
-      case 'personal':
-        return (
-          <div className="space-y-4">
-            <div className="grid md:grid-cols-2 gap-4">
-              <Input
-                label="Full Name"
-                placeholder="John Doe"
-                value={screeningData.name}
-                onChange={(e) => { screeningData.name = e.target.value; setErrors({}) }}
-                error={errors.name}
-                autoComplete="name"
-              />
-              <Input
-                label="Email"
-                type="email"
-                placeholder="john@example.com"
-                value={screeningData.email}
-                onChange={(e) => { screeningData.email = e.target.value; setErrors({}) }}
-                error={errors.email}
-                autoComplete="email"
-              />
-            </div>
-            <div className="grid md:grid-cols-2 gap-4">
-              <Input
-                label="Phone Number"
-                placeholder="+1 555 123 4567"
-                value={screeningData.phone}
-                onChange={(e) => { screeningData.phone = e.target.value; setErrors({}) }}
-                error={errors.phone}
-                autoComplete="tel"
-                leftIcon={<Phone className="w-4 h-4" />}
-              />
-              <Input
-                label="Date of Birth"
-                type="date"
-                value={screeningData.dateOfBirth}
-                onChange={(e) => { screeningData.dateOfBirth = e.target.value; setErrors({}) }}
-                error={errors.dateOfBirth}
-                max={new Date().toISOString().split('T')[0]}
-              />
-            </div>
-            <div className="grid md:grid-cols-2 gap-4">
+        <Card className="p-6 space-y-5">
+          {step === 'account' && (
+            <>
+              <Input label="Full name (as on your ID)" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} error={errors.name} autoComplete="name" />
+              <VerifiedField channel="email" label="Email" placeholder="you@example.com" value={email} onChange={setEmail} verified={!!emailProof} onVerified={setEmailProof} error={errors.email} />
+              <VerifiedField channel="phone" label="Mobile number" placeholder="+91 98765 43210" value={phone} onChange={setPhone} verified={!!phoneProof} onVerified={setPhoneProof} error={errors.phone} />
+              <Input label="Date of birth" type="date" value={dob} max={new Date().toISOString().slice(0, 10)} onChange={(e) => setDob(e.target.value)} error={errors.dob} autoComplete="bday" />
               <Input
                 label="Password"
                 type={showPassword ? 'text' : 'password'}
-                placeholder="••••••••"
-                value={screeningData.password}
-                onChange={(e) => { screeningData.password = e.target.value; setErrors({}) }}
+                value={password}
+                maxLength={128}
+                onChange={(e) => setPassword(e.target.value)}
                 error={errors.password}
+                helperText="10+ characters, with upper and lower case letters and a number"
                 autoComplete="new-password"
                 rightIcon={
-                  <button type="button" onClick={() => setShowPassword(!showPassword)} className="text-gray-400 hover:text-gray-600">
+                  <button type="button" onClick={() => setShowPassword(!showPassword)} className="text-gray-400 hover:text-gray-600" aria-label={showPassword ? 'Hide password' : 'Show password'}>
                     {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                   </button>
                 }
               />
+            </>
+          )}
+
+          {step === 'identity' && (
+            <>
+              <div>
+                <label htmlFor="id-type" className="label">ID type</label>
+                <select id="id-type" className="w-full rounded-lg border border-gray-300 px-3 py-2" value={idType} onChange={(e) => { setIdType(e.target.value as GovernmentIdType); setIdNumber('') }}>
+                  {ID_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                </select>
+              </div>
               <Input
-                label="Confirm Password"
-                type={showConfirmPassword ? 'text' : 'password'}
-                placeholder="••••••••"
-                value={screeningData.confirmPassword}
-                onChange={(e) => { screeningData.confirmPassword = e.target.value; setErrors({}) }}
-                error={errors.confirmPassword}
-                autoComplete="new-password"
-                rightIcon={
-                  <button type="button" onClick={() => setShowConfirmPassword(!showConfirmPassword)} className="text-gray-400 hover:text-gray-600">
-                    {showConfirmPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
-                  </button>
-                }
+                label={`${idType_.label} number`}
+                placeholder={idType_.placeholder}
+                value={idNumber}
+                maxLength={20}
+                onChange={(e) => setIdNumber(e.target.value)}
+                error={errors.idNumber || idError || undefined}
+                helperText={!idError && idNumber ? 'Format looks valid' : idType_.hint}
+                className="font-mono"
+                autoComplete="off"
               />
-            </div>
-            <div className="flex justify-end">
-              <Button onClick={handleNext} disabled={isLoading}>
-                Continue
-              </Button>
-            </div>
-          </div>
-        )
-
-      case 'documents':
-        return (
-          <div className="space-y-6">
-            <div className="text-center">
-              <FileText className="mx-auto w-12 h-12 text-medical-600 mb-3" />
-              <h3 className="text-lg font-semibold text-gray-900">Government ID Document</h3>
-              <p className="text-gray-600">Upload a clear photo/scan of your government-issued ID</p>
-            </div>
-
-            <div className="space-y-4">
-              <select
-                value={screeningData.governmentId.type}
-                onChange={(e) => { screeningData.governmentId.type = e.target.value as ScreeningData['governmentId']['type']; }}
-                className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
-              >
-                {ID_TYPES.map(type => (
-                  <option key={type.value} value={type.value}>{type.label}</option>
-                ))}
-              </select>
-
-              <Input
-                label="ID Number"
-                placeholder="Enter ID number"
-                value={screeningData.governmentId.number}
-                onChange={(e) => { screeningData.governmentId.number = e.target.value; setErrors({}) }}
-                error={errors.govIdNumber}
-              />
-
-              <div className="border-2 border-dashed border-gray-300 rounded-xl p-6 text-center hover:border-primary-400 transition-colors">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*,application/pdf"
-                  onChange={(e) => handleFileUpload(e, 'document')}
-                  className="hidden"
-                  id="id-document-upload"
-                />
-                {idDocumentPreview ? (
-                  <div className="space-y-2">
-                    {idDocumentPreview.startsWith('data:image') ? (
-                      <img src={idDocumentPreview} alt="ID Document" className="max-h-48 mx-auto rounded-lg border" />
-                    ) : (
-                      <div className="flex items-center justify-center gap-2 text-gray-600">
-                        <FileText className="w-8 h-8" />
-                        <span>PDF Document Uploaded</span>
-                      </div>
-                    )}
-                    <Button variant="secondary" size="sm" onClick={() => { setIdDocumentPreview(null); fileInputRef.current!.value = '' }}>
-                      Remove
-                    </Button>
+              <div>
+                <span className="label">Photo or scan of the ID</span>
+                <input ref={idFileRef} type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" className="sr-only" aria-label="Upload ID document" onChange={(e) => pickIdFile(e.target.files?.[0])} />
+                {idFile ? (
+                  <div className="flex items-center gap-3 p-3 rounded-lg border border-gray-200">
+                    <FileText className="w-7 h-7 text-medical-600" />
+                    <div className="flex-1 min-w-0">
+                      <p className="font-medium text-gray-900 truncate">{idFile.name}</p>
+                      <p className="text-xs text-gray-500">{formatFileSize(idFile.size)}</p>
+                    </div>
+                    <Button type="button" size="sm" variant="secondary" onClick={() => idFileRef.current?.click()}>Change</Button>
                   </div>
                 ) : (
-                  <>
-                    <FileText className="mx-auto w-10 h-10 text-gray-400 mb-2" />
-                    <p className="text-gray-600">Click or drag to upload ID document</p>
-                    <p className="text-sm text-gray-400">JPG, PNG, or PDF • Max 10MB</p>
-                    <Button variant="secondary" onClick={() => fileInputRef.current?.click()}>
-                      Choose File
-                    </Button>
-                  </>
-                )}
-              </div>
-              {errors.govIdDocument && <p className="text-sm text-red-600">{errors.govIdDocument}</p>}
-            </div>
-
-            <div className="flex justify-between">
-              <Button variant="secondary" onClick={handleBack}>Back</Button>
-              <Button onClick={handleNext} disabled={isLoading}>Continue</Button>
-            </div>
-          </div>
-        )
-
-      case 'selfie':
-        return (
-          <div className="space-y-6">
-            <div className="text-center">
-              <Camera className="mx-auto w-12 h-12 text-medical-600 mb-3" />
-              <h3 className="text-lg font-semibold text-gray-900">Liveness Verification</h3>
-              <p className="text-gray-600">Take a clear selfie for facial verification</p>
-            </div>
-
-            <div className="border-2 border-dashed border-gray-300 rounded-xl p-6 text-center hover:border-primary-400 transition-colors">
-              <input
-                ref={cameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleCameraCapture}
-                className="hidden"
-                id="selfie-upload"
-              />
-              {selfiePreview ? (
-                <div className="space-y-2">
-                  <img src={selfiePreview} alt="Selfie" className="max-h-64 mx-auto rounded-lg border" />
-                  <Button variant="secondary" size="sm" onClick={() => { setSelfiePreview(null); cameraInputRef.current!.value = '' }}>
-                    Retake
+                  <Button type="button" variant="secondary" className="w-full" onClick={() => idFileRef.current?.click()} leftIcon={<IdCard className="w-4 h-4" />}>
+                    Choose file
                   </Button>
-                </div>
-              ) : (
-                <>
-                  <Camera className="mx-auto w-10 h-10 text-gray-400 mb-2" />
-                  <p className="text-gray-600">Click to take a selfie</p>
-                  <p className="text-sm text-gray-400">JPG or PNG • Max 10MB</p>
-                  <Button variant="secondary" onClick={() => cameraInputRef.current?.click()}>
-                    Take Photo
-                  </Button>
-                </>
-              )}
-            </div>
-            {errors.selfie && <p className="text-sm text-red-600 text-center">{errors.selfie}</p>}
-
-            <div className="flex justify-between">
-              <Button variant="secondary" onClick={handleBack}>Back</Button>
-              <Button onClick={handleNext} disabled={isLoading}>Continue</Button>
-            </div>
-          </div>
-        )
-
-      case 'review':
-        return (
-          <div className="space-y-6">
-            <div className="text-center">
-              <CheckCircle className="mx-auto w-12 h-12 text-green-600 mb-3" />
-              <h3 className="text-lg font-semibold text-gray-900">Review Your Application</h3>
-              <p className="text-gray-600">Please verify all information before submitting</p>
-            </div>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Personal Information</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <ReviewItem label="Full Name" value={screeningData.name} />
-                <ReviewItem label="Email" value={screeningData.email} />
-                <ReviewItem label="Phone" value={screeningData.phone} />
-                <ReviewItem label="Date of Birth" value={new Date(screeningData.dateOfBirth).toLocaleDateString()} />
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>ID Document</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <ReviewItem label="ID Type" value={ID_TYPES.find(t => t.value === screeningData.governmentId.type)?.label || ''} />
-                <ReviewItem label="ID Number" value={screeningData.governmentId.number.replace(/\d(?=\d{4})/g, '*')} />
-                {idDocumentPreview && (
-                  <div className="flex items-center gap-3">
-                    <span className="text-sm text-gray-500 w-24">Document:</span>
-                    {idDocumentPreview.startsWith('data:image') ? (
-                      <img src={idDocumentPreview} alt="ID" className="w-20 h-14 object-cover rounded border" />
-                    ) : (
-                      <span className="text-sm text-gray-600">PDF Document</span>
-                    )}
-                  </div>
                 )}
-              </CardContent>
-            </Card>
+                {errors.idFile && <p className="mt-1 text-sm text-red-600">{errors.idFile}</p>}
+                <p className="mt-1 text-xs text-gray-500">The photo side must be clearly readable. Stored encrypted; only verification staff can open it.</p>
+              </div>
+            </>
+          )}
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Selfie Verification</CardTitle>
-              </CardHeader>
-              <CardContent>
-                {selfiePreview && (
-                  <img src={selfiePreview} alt="Selfie" className="w-24 h-24 object-cover rounded-lg border mx-auto" />
-                )}
-              </CardContent>
-            </Card>
+          {step === 'selfie' && (
+            <>
+              <p className="text-sm text-gray-600">An administrator compares this photo with the one on your ID.</p>
+              <SelfieCapture value={selfie} onChange={setSelfie} error={errors.selfie} />
+            </>
+          )}
 
-            <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl">
-              <div className="flex items-start gap-3">
-                <AlertCircle className="w-5 h-5 text-amber-600 mt-0.5 flex-shrink-0" />
-                <div>
-                  <p className="font-medium text-amber-900">Important</p>
-                  <p className="text-sm text-amber-700 mt-1">
-                    Your application will be reviewed by our team. If approved, you'll receive an email with login credentials.
-                    If additional information is needed, we'll contact you.
-                  </p>
+          {step === 'review' && (
+            <>
+              <dl className="grid grid-cols-3 gap-y-2 text-sm">
+                <dt className="text-gray-500">Name</dt><dd className="col-span-2 text-gray-900">{name}</dd>
+                <dt className="text-gray-500">Email</dt><dd className="col-span-2 text-gray-900 break-all">{email} <span className="text-green-700">✓</span></dd>
+                <dt className="text-gray-500">Phone</dt><dd className="col-span-2 text-gray-900">{phone} <span className="text-green-700">✓</span></dd>
+                <dt className="text-gray-500">ID</dt><dd className="col-span-2 text-gray-900">{idType_.label} ending {normalizeId(idType, idNumber).slice(-4)}</dd>
+                <dt className="text-gray-500">Documents</dt><dd className="col-span-2 text-gray-900">ID file and selfie attached</dd>
+              </dl>
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <Input
+                    label={captcha ? `Quick check: ${captcha.challenge}` : 'Loading check...'}
+                    value={captchaAnswer}
+                    inputMode="numeric"
+                    onChange={(e) => setCaptchaAnswer(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                    error={errors.captcha}
+                  />
                 </div>
+                <Button type="button" variant="ghost" onClick={loadCaptcha} aria-label="New question" className="mb-[2px]"><RefreshCw className="w-4 h-4" /></Button>
               </div>
-            </div>
-
-            <div className="flex justify-between">
-              <Button variant="secondary" onClick={handleBack}>Back</Button>
-              <Button onClick={handleSubmit} disabled={isLoading} loading={isLoading}>
-                Submit Application
-              </Button>
-            </div>
-          </div>
-        )
-
-      case 'complete':
-        return (
-          <div className="text-center space-y-6">
-            <div className="mx-auto w-20 h-20 rounded-full bg-green-100 flex items-center justify-center">
-              <CheckCircle className="w-10 h-10 text-green-600" />
-            </div>
-            <h3 className="text-xl font-semibold text-gray-900">Application Submitted!</h3>
-            <p className="text-gray-600 max-w-md mx-auto">
-              Your registration has been submitted for review. Our team will verify your documents and contact you within 24-48 hours.
-            </p>
-
-            <Card className="p-6 bg-green-50 border-green-200">
-              <div className="space-y-2">
-                <p className="font-medium text-green-900">What happens next?</p>
-                <ul className="text-sm text-green-700 space-y-1 text-left">
-                  <li className="flex items-center gap-2">• Document verification by admin team</li>
-                  <li className="flex items-center gap-2">• Liveness check confirmation</li>
-                  <li className="flex items-center gap-2">• Email notification of decision</li>
-                  <li className="flex items-center gap-2">• Account activation if approved</li>
-                </ul>
+              <label className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
+                <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 w-4 h-4 rounded border-gray-300 text-medical-600" />
+                <span>I confirm these details are mine and true, and I agree to their use for identity verification.</span>
+              </label>
+              {errors.consent && <p className="text-sm text-red-600">{errors.consent}</p>}
+              <div className="flex items-start gap-2 p-3 rounded-lg bg-gray-50 text-xs text-gray-600">
+                <ShieldCheck className="w-4 h-4 mt-0.5 text-medical-600 flex-shrink-0" />
+                Your full ID number is never shown to staff (only the last 4 digits), and the same ID cannot be registered twice.
               </div>
-            </Card>
+            </>
+          )}
 
-            <div className="flex justify-center gap-4">
-              <Button variant="secondary" onClick={() => navigate('/login')}>
-                Go to Login
-              </Button>
-              <Button onClick={() => { setCurrentStep('captcha'); setStepIndex(0); loadCaptcha(); }}>
-                Submit Another
-              </Button>
-            </div>
+          <div className="flex justify-between pt-2">
+            {step === 'account' ? (
+              <Link to="/login" className="text-sm text-gray-500 hover:text-gray-700 self-center">Already registered? Sign in</Link>
+            ) : (
+              <Button type="button" variant="secondary" onClick={back} disabled={submitting}>Back</Button>
+            )}
+            {step === 'review' ? (
+              <Button type="button" onClick={submit} loading={submitting}>Submit for verification</Button>
+            ) : (
+              <Button type="button" onClick={next}>Continue</Button>
+            )}
           </div>
-        )
-    }
-  }
-
-  return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center py-12 px-4">
-      <div className="w-full max-w-2xl">
-        {/* Progress Steps */}
-        <div className="mb-8">
-          <div className="flex items-center justify-between">
-            {STEPS.map((step, index) => (
-              <div key={step.id} className="flex items-center">
-                <div className={cn(
-                  'w-10 h-10 rounded-full flex items-center justify-center text-sm font-medium transition-all',
-                  index < stepIndex ? 'bg-primary-600 text-white' :
-                  index === stepIndex ? 'bg-primary-600 text-white ring-4 ring-primary-100' :
-                  'bg-gray-200 text-gray-500'
-                )}>
-                  {index < stepIndex ? <CheckCircle className="w-5 h-5" /> : <step.icon className="w-5 h-5" />}
-                </div>
-                {index < STEPS.length - 1 && (
-                  <div className={cn(
-                    'w-16 h-1 mx-2',
-                    index < stepIndex ? 'bg-primary-600' : 'bg-gray-200'
-                  )} />
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="flex justify-between mt-4 text-xs text-gray-500">
-            {STEPS.map(step => (
-              <span key={step.id} className="text-center w-20">{step.title}</span>
-            ))}
-          </div>
-        </div>
-
-        {/* Main Card */}
-        <Card className="bg-white shadow-xl">
-          <CardHeader className="pb-0">
-            <CardTitle className="text-center">
-              {currentStep !== 'complete' && (
-                <>
-                  <STEPS.find(s => s.id === currentStep)?.icon className="w-6 h-6 inline-block mr-2 text-medical-600" />
-                </>
-              )}
-              {STEPS.find(s => s.id === currentStep)?.title}
-            </CardTitle>
-            <CardDescription className="text-center">
-              {STEPS.find(s => s.id === currentStep)?.description}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="pt-4">
-            {renderStepContent()}
-          </CardContent>
         </Card>
-
-        {/* Login Link */}
-        <div className="text-center mt-6">
-          <p className="text-gray-600">
-            Already have an account?{' '}
-            <Link to="/login" className="text-primary-600 hover:underline font-medium">
-              Sign in
-            </Link>
-          </p>
-        </div>
       </div>
-    </div>
-  )
-}
-
-function ReviewItem({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex flex-col sm:flex-row sm:items-center gap-2 py-2 border-b border-gray-100 last:border-0">
-      <span className="text-sm text-gray-500 w-32 sm:w-auto font-medium">{label}</span>
-      <span className="text-sm text-gray-900 font-mono">{value}</span>
     </div>
   )
 }

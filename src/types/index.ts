@@ -4,8 +4,14 @@ export interface User {
   name: string
   role: 'patient' | 'doctor' | 'admin'
   phone?: string
+  mfaEnabled?: boolean
   nfcCardId?: string
   avatar?: string
+  status?: 'active' | 'suspended' | 'pending_verification'
+  // doctors only
+  licenseNumber?: string | null
+  hospital?: string | null
+  specialization?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -51,6 +57,8 @@ export interface MedicalFile {
   isEncrypted: boolean
   encryptionKey?: string
   status?: 'uploaded' | 'processing' | 'error'
+  bodyParts?: string[]
+  source?: 'upload' | 'nfc_tap'
 }
 
 export type FileType = 'pdf' | 'image' | 'document' | 'spreadsheet' | 'other'
@@ -72,6 +80,57 @@ export interface AccessRequest {
   otpExpiresAt?: string
   approvedFiles?: string[]
   rejectionReason?: string
+  /** diagnostic = specific body parts; emergency = full body */
+  purpose?: AccessPurpose
+  /** body part ids, or ['full_body'] for emergency */
+  bodyParts?: string[]
+  reason?: string
+  emergencyReason?: EmergencyReason
+  patientName?: string
+  /** when approved access ends */
+  accessExpiresAt?: string
+  revokedAt?: string
+}
+
+export type AccessPurpose = 'diagnostic' | 'emergency'
+
+export interface ScopedReport {
+  requestId: string
+  purpose: AccessPurpose
+  patientName: string
+  accessExpiresAt: string
+  generatedAt: string
+  totalFiles: number
+  sections: { bodyPart: BodyPart; files: MedicalFile[] }[]
+}
+
+export interface NFCCardInfo {
+  nfcCardId: string
+  isActive: boolean
+  lastTappedAt: string | null
+  holderName: string
+  createdAt: string
+}
+
+// ==================== MFA ====================
+
+/** Login either completes, or asks for a second factor */
+export type LoginResult =
+  | { user: User; token: string }
+  | { mfaRequired: true; mfaToken: string }
+  | { mfaSetupRequired: true; mfaToken: string }
+
+export interface MfaSetup {
+  secret: string
+  otpauthUrl: string
+  issuer: string
+  account: string
+}
+
+export interface MfaStatus {
+  enabled: boolean
+  required: boolean
+  backupCodesRemaining: number
 }
 
 export type AccessRequestStatus = 'pending' | 'otp_sent' | 'approved' | 'rejected' | 'expired' | 'revoked'
@@ -84,6 +143,8 @@ export interface NFCScanEvent {
   location?: string
   deviceInfo?: string
   accessRequestId?: string
+  patientName?: string
+  purpose?: AccessPurpose
 }
 
 export interface Notification {
@@ -298,6 +359,12 @@ export type AdminPermission =
   | 'system_settings'
   | 'emergency_override'
 
+export interface ScreeningDocumentMeta {
+  mimeType: string
+  size: number
+  sha256: string
+}
+
 export interface ScreeningRequest {
   id: string
   userId: string
@@ -306,20 +373,23 @@ export interface ScreeningRequest {
   phone: string
   dateOfBirth: string
   governmentId: {
-    type: 'aadhaar' | 'passport' | 'drivers_license' | 'national_id'
-    number: string // masked
-    documentUrl: string
+    type: GovernmentIdType
+    number: string // masked, last 4 only
     verified: boolean
+    checks: string[] // e.g. format, verhoeff_checksum, duplicate_check
   }
-  selfieUrl: string
+  documents: { idDocument: ScreeningDocumentMeta; selfie: ScreeningDocumentMeta }
+  documentsViewedBy: Record<string, { idDocument?: string; selfie?: string }>
   livenessCheck: {
     passed: boolean
-    score: number
-    checkedAt: string
+    method: 'manual_review'
+    checkedAt: string | null
+    checkedBy?: string
   }
   emailVerified: boolean
   phoneVerified: boolean
   captchaPassed: boolean
+  riskSignals: string[]
   riskScore: number // 0-100
   status: ScreeningStatus
   submittedAt: string
@@ -328,6 +398,8 @@ export interface ScreeningRequest {
   reviewNotes?: string
   rejectionReason?: string
 }
+
+export type GovernmentIdType = 'aadhaar' | 'passport' | 'drivers_license' | 'national_id'
 
 export type ScreeningStatus =
   | 'pending'
@@ -342,6 +414,7 @@ export interface SystemStats {
   totalDoctors: number
   totalAdmins: number
   pendingScreening: number
+  pendingDoctors?: number
   activeEmergencyAccess: number
   totalFiles: number
   totalAccessRequests: number
@@ -369,4 +442,14 @@ export interface CaptchaChallenge {
   challenge: string // base64 image or question
   answer: string
   expiresAt: string
+}
+export interface AccessLogEntry {
+  id: string
+  at: string
+  doctorName: string
+  hospital: string | null
+  action: string
+  label: string
+  fileName: string | null
+  critical: boolean
 }

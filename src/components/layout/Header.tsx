@@ -1,10 +1,9 @@
-import { Link, NavLink } from 'react-router-dom'
+import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import {
   Menu,
   X,
   Bell,
-  User,
   LogOut,
   Settings,
   Shield,
@@ -15,6 +14,7 @@ import {
   Key,
   Wifi,
   Mail,
+  AlertTriangle,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/Button'
@@ -34,12 +34,21 @@ const navigation = [
 
 const doctorNavigation = [
   { name: 'Dashboard', href: '/doctor/dashboard', icon: LayoutDashboard },
-  { name: 'Scan NFC', href: '/doctor/scan', icon: Wifi },
-  { name: 'Access Requests', href: '/doctor/access-requests', icon: Key },
-  { name: 'Scan History', href: '/doctor/history', icon: HelpCircle },
+  { name: 'Scan Card', href: '/doctor/scan', icon: Wifi },
+  { name: 'Diagnostic', href: '/doctor/diagnostic', icon: Key },
+  { name: 'Emergency', href: '/doctor/emergency', icon: AlertTriangle },
+  { name: 'History', href: '/doctor/history', icon: HelpCircle },
+]
+
+const adminNavigation = [
+  { name: 'Dashboard', href: '/admin/dashboard', icon: LayoutDashboard },
+  { name: 'Users', href: '/admin/users', icon: Key },
+  { name: 'Screening', href: '/admin/screening', icon: HelpCircle },
+  { name: 'Audit Logs', href: '/admin/audit-logs', icon: FolderOpen },
 ]
 
 export function Header() {
+  const navigate = useNavigate()
   const { user, logout } = useAuthStore()
   const { notifications, unreadCount, markNotificationRead, markAllNotificationsRead } = useAccessStore()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -47,7 +56,7 @@ export function Header() {
   const [userMenuOpen, setUserMenuOpen] = useState(false)
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false)
 
-  const navItems = user?.role === 'doctor' ? doctorNavigation : navigation
+  const navItems = user?.role === 'admin' ? adminNavigation : user?.role === 'doctor' ? doctorNavigation : navigation
 
   const handleLogout = () => {
     logout()
@@ -62,7 +71,7 @@ export function Header() {
       <nav className="container-main" aria-label="Main navigation">
         <div className="flex h-16 items-center justify-between">
           <div className="flex items-center gap-8">
-            <Link to={user?.role === 'doctor' ? '/doctor/dashboard' : '/dashboard'} className="flex items-center gap-2" aria-label="Healthcare NFC Home">
+            <Link to={user?.role === 'admin' ? '/admin/dashboard' : user?.role === 'doctor' ? '/doctor/dashboard' : '/dashboard'} className="flex items-center gap-2" aria-label="Healthcare NFC Home">
               <div className="w-8 h-8 rounded-lg bg-medical-600 flex items-center justify-center">
                 <Wifi className="w-5 h-5 text-white" />
               </div>
@@ -126,17 +135,14 @@ export function Header() {
                 </Button>
               }
               items={[
-                { label: 'Profile', value: 'profile', icon: <User className="w-4 h-4" /> },
-                { label: 'Settings', value: 'settings', icon: <Settings className="w-4 h-4" /> },
-                { label: 'Security', value: 'security', icon: <Shield className="w-4 h-4" /> },
-                { label: 'Help', value: 'help', icon: <HelpCircle className="w-4 h-4" /> },
+                { label: 'Security & settings', value: 'settings', icon: <Shield className="w-4 h-4" /> },
                 { label: 'Logout', value: 'logout', icon: <LogOut className="w-4 h-4" />, danger: true },
               ]}
               onSelect={(value) => {
                 if (value === 'logout') {
                   setShowLogoutConfirm(true)
-                } else if (value === 'profile') {
-                  // Navigate to profile
+                } else if (value === 'settings') {
+                  navigate('/settings')
                 }
                 setUserMenuOpen(false)
               }}
@@ -317,6 +323,7 @@ interface UserDropdownProps {
 }
 
 function UserDropdown({ isOpen, onClose, user, onLogout }: UserDropdownProps) {
+  const navigate = useNavigate()
   if (!isOpen || !user) return null
 
   return (
@@ -332,17 +339,9 @@ function UserDropdown({ isOpen, onClose, user, onLogout }: UserDropdownProps) {
         </div>
       </div>
       <div className="py-1">
-        <DropdownItemComponent onClick={() => { onClose(); /* navigate to profile */ }}>
-          <User className="w-4 h-4" />
-          Profile
-        </DropdownItemComponent>
-        <DropdownItemComponent onClick={() => { onClose(); /* navigate to settings */ }}>
+        <DropdownItemComponent onClick={() => { onClose(); navigate('/settings') }}>
           <Settings className="w-4 h-4" />
-          Settings
-        </DropdownItemComponent>
-        <DropdownItemComponent onClick={() => { onClose(); /* navigate to security */ }}>
-          <Shield className="w-4 h-4" />
-          Security
+          Security &amp; settings
         </DropdownItemComponent>
         <div className="border-t border-gray-100 my-1" />
         <DropdownItemComponent onClick={onLogout} danger>

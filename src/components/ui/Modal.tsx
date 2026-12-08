@@ -105,13 +105,13 @@ export function Modal({
         ref={contentRef}
         tabIndex={-1}
         className={cn(
-          'relative w-full bg-white rounded-2xl shadow-medical-lg animate-scale-in',
+          'relative w-full max-h-[calc(100dvh-2rem)] flex flex-col bg-white rounded-2xl shadow-medical-lg animate-scale-in',
           sizes[size],
           className
         )}
       >
         {(title || showCloseButton) && (
-          <div className="flex items-start justify-between p-6 border-b border-gray-100">
+          <div className="flex items-start justify-between p-6 border-b border-gray-100 flex-shrink-0">
             <div>
               {title && (
                 <h2 id="modal-title" className="text-lg font-semibold text-gray-900">
@@ -137,7 +137,7 @@ export function Modal({
             )}
           </div>
         )}
-        <div className="p-6">{children}</div>
+        <div className="p-6 overflow-y-auto overscroll-contain">{children}</div>
       </div>
     </div>
   )

@@ -1,24 +1,26 @@
 import type {
+  AccessLogEntry,
   User,
-  PatientProfile,
-  DoctorProfile,
   MedicalFile,
   AccessRequest,
-  Notification,
+  AccessPurpose,
   NFCScanEvent,
+  NFCCardInfo,
   ApiResponse,
   PaginatedResponse,
-  OTPVerification,
   BodyPart,
-  DiagnosticReport,
-  EmergencyAccessRequest,
   EmergencyReason,
-  AdminUser,
   ScreeningRequest,
   SystemStats,
   AuditLogEntry,
   CaptchaChallenge,
+  LoginResult,
+  MfaSetup,
+  MfaStatus,
+  ScopedReport,
 } from '../types'
+
+import { secureStorage, rateLimiter, sanitizeObject } from './secureStorage'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
@@ -26,36 +28,101 @@ class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
-    public data?: unknown
+    public data?: unknown,
+    public isRetryable: boolean = false
   ) {
     super(message)
     this.name = 'ApiError'
   }
 }
 
+// Generic error messages to prevent information disclosure
+const GENERIC_ERRORS: Record<number, string> = {
+  400: 'Invalid request. Please check your input.',
+  401: 'Authentication required. Please log in again.',
+  403: 'You do not have permission to perform this action.',
+  404: 'The requested resource was not found.',
+  409: 'A conflict occurred. The resource may have been modified.',
+  422: 'Validation failed. Please check your input.',
+  429: 'Too many requests. Please wait before trying again.',
+  500: 'An unexpected error occurred. Please try again later.',
+  502: 'Service temporarily unavailable. Please try again later.',
+  503: 'Service temporarily unavailable. Please try again later.',
+  504: 'Request timed out. Please try again.',
+}
+
+function getGenericError(status: number): string {
+  return GENERIC_ERRORS[status] || 'An unexpected error occurred. Please try again.'
+}
+
 async function fetchApi<T>(
   endpoint: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  requireAuth: boolean = true,
+  asBlob: boolean = false
 ): Promise<T> {
-  const token = localStorage.getItem('auth_token')
+  const token = secureStorage.getToken()
 
-  const headers: HeadersInit = {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...options.headers,
+  // Multipart bodies need the browser to set Content-Type (with its boundary)
+  const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData
+  const headers: Record<string, string> = {
+    ...(isForm ? {} : { 'Content-Type': 'application/json' }),
+    ...(requireAuth && token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.headers as Record<string, string>),
   }
+
+  // Add request ID for tracing
+  const requestId = crypto.randomUUID()
+  headers['X-Request-ID'] = requestId
 
   const response = await fetch(`${API_BASE}${endpoint}`, {
     ...options,
-    headers,
+    headers: headers as HeadersInit,
+    credentials: 'include', // Include cookies for HTTP-only auth
   })
 
-  if (!response.ok) {
-    const errorData = await response.json().catch(() => ({}))
+  // Handle rate limiting
+  if (response.status === 429) {
+    const retryAfter = response.headers.get('Retry-After')
+    const waitTime = retryAfter ? parseInt(retryAfter, 10) * 1000 : 60000
     throw new ApiError(
-      errorData.message || `HTTP error! status: ${response.status}`,
+      `Rate limited. Please wait ${Math.ceil(waitTime / 1000)} seconds.`,
+      429,
+      { retryAfter: waitTime },
+      true
+    )
+  }
+
+  if (!response.ok) {
+    let errorData: unknown
+    try {
+      errorData = await response.json()
+    } catch {
+      errorData = {}
+    }
+
+    // Log details in development only; production users see a generic message
+    if (import.meta.env.DEV) console.error(`API Error [${requestId}]:`, {
+      endpoint,
+      status: response.status,
+      errorData,
+    })
+
+    // Use generic error message to prevent information disclosure
+    const message = getGenericError(response.status)
+
+    // Only include specific error details for client errors (4xx)
+    const isClientError = response.status >= 400 && response.status < 500
+    const body = errorData && typeof errorData === 'object' ? (errorData as Record<string, unknown>) : {}
+    const serverText = typeof body.error === 'string' ? body.error : typeof body.message === 'string' ? body.message : null
+    // 4xx messages are written for end users by the API; 5xx bodies are never shown
+    const userMessage = isClientError && serverText ? serverText.slice(0, 200) : message
+
+    throw new ApiError(
+      userMessage,
       response.status,
-      errorData
+      errorData,
+      response.status >= 500 // Retryable for server errors
     )
   }
 
@@ -63,399 +130,345 @@ async function fetchApi<T>(
     return undefined as T
   }
 
+  if (asBlob) {
+    return (await response.blob()) as T
+  }
+
   return response.json()
 }
 
+// Token refresh handling
+
+// Exchanges the HttpOnly refresh cookie for a new access token (and the current user).
+// Concurrent callers share one in-flight request so the single-use refresh token is not raced.
+export async function refreshSession(): Promise<{ token: string; user: User }> {
+  const response = await fetch(`${API_BASE}/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+  })
+  if (!response.ok) {
+    throw new ApiError('Session expired', response.status)
+  }
+  const data = await response.json()
+  if (!data.data?.token || !data.data?.user) {
+    throw new ApiError('Invalid refresh response', 500)
+  }
+  secureStorage.setToken(data.data.token)
+  return data.data
+}
+
+let sessionPromise: Promise<{ token: string; user: User }> | null = null
+export function refreshSessionOnce(): Promise<{ token: string; user: User }> {
+  if (!sessionPromise) {
+    sessionPromise = refreshSession().finally(() => {
+      sessionPromise = null
+    })
+  }
+  return sessionPromise
+}
+
+async function refreshAccessToken(): Promise<string> {
+  const { token } = await refreshSessionOnce()
+  return token
+}
+
+// Wrapper with automatic token refresh
+async function fetchApiWithRetry<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  requireAuth: boolean = true,
+  retryCount: number = 0,
+  asBlob: boolean = false
+): Promise<T> {
+  const maxRetries = 1 // Only retry once for token refresh
+
+  try {
+    return await fetchApi<T>(endpoint, options, requireAuth, asBlob)
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status === 401 &&
+      requireAuth &&
+      retryCount < maxRetries &&
+      !endpoint.includes('/auth/')
+    ) {
+      // Try to refresh token
+      try {
+        await refreshAccessToken()
+        // Retry with new token
+        return fetchApiWithRetry<T>(endpoint, options, requireAuth, retryCount + 1, asBlob)
+      } catch {
+        // Refresh failed, logout user
+        secureStorage.clearAll()
+        if (typeof window !== 'undefined') {
+          window.location.href = '/login'
+        }
+        throw new ApiError('Session expired. Please log in again.', 401)
+      }
+    }
+    throw error
+  }
+}
+
 // Auth API
+type LoginRole = 'patient' | 'doctor' | 'admin'
+
 export const authApi = {
-  login: (email: string, password: string, role: 'patient' | 'doctor') =>
-    fetchApi<ApiResponse<{ user: User; token: string }>>('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ email, password, role }),
-    }),
+  /** May complete the login, or return an MFA challenge (doctors/admins always get one) */
+  login: (email: string, password: string, role: LoginRole, remember = false) => {
+    const rateKey = `login:${email}`
+    if (!rateLimiter.checkLimit(rateKey, 5, 15 * 60 * 1000)) {
+      const resetTime = rateLimiter.getResetTime(rateKey)
+      const waitMinutes = resetTime ? Math.ceil((resetTime - Date.now()) / 60000) : 15
+      throw new ApiError(`Too many login attempts. Please wait ${waitMinutes} minutes.`, 429)
+    }
+    return fetchApiWithRetry<ApiResponse<LoginResult>>(
+      '/auth/login',
+      { method: 'POST', body: JSON.stringify({ email, password, role, remember }) },
+      false
+    )
+  },
 
-  register: (data: {
-    email: string
-    password: string
-    name: string
-    role: 'patient' | 'doctor'
-    phone?: string
-  }) =>
-    fetchApi<ApiResponse<{ user: User; token: string }>>('/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
+  /** Doctor sign-up. Patients register through /screening. The account waits for admin verification. */
+  register: (data: { email: string; password: string; name: string; role: 'doctor'; phone?: string; licenseNumber: string; hospital: string; specialization?: string }) =>
+    fetchApiWithRetry<ApiResponse<{ pendingVerification: true }>>(
+      '/auth/register',
+      { method: 'POST', body: JSON.stringify(sanitizeObject(data)) },
+      false
+    ),
 
-  getMe: () => fetchApi<ApiResponse<User>>('/auth/me'),
+  getMe: () => fetchApiWithRetry<ApiResponse<User>>('/auth/me'),
 
-  refreshToken: () =>
-    fetchApi<ApiResponse<{ token: string }>>('/auth/refresh', {
-      method: 'POST',
-    }),
+  logout: () => fetchApiWithRetry<ApiResponse<void>>('/auth/logout', { method: 'POST' }),
 
-  logout: () =>
-    fetchApi<ApiResponse<void>>('/auth/logout', {
-      method: 'POST',
-    }),
+  // ---- Authenticator app (TOTP) ----
+  /** mfaToken during first login; omit when a signed-in patient opts in */
+  mfaSetup: (mfaToken?: string) =>
+    fetchApiWithRetry<ApiResponse<MfaSetup>>(
+      '/auth/mfa/setup',
+      { method: 'POST', body: JSON.stringify(mfaToken ? { mfaToken } : {}) },
+      !mfaToken
+    ),
 
-  requestOTP: (email: string, purpose: 'login' | 'access_approval') =>
-    fetchApi<ApiResponse<void>>('/auth/otp/request', {
-      method: 'POST',
-      body: JSON.stringify({ email, purpose }),
-    }),
+  mfaEnable: (code: string, mfaToken?: string) =>
+    fetchApiWithRetry<ApiResponse<{ user: User; token?: string; backupCodes: string[] }>>(
+      '/auth/mfa/enable',
+      { method: 'POST', body: JSON.stringify(mfaToken ? { mfaToken, code } : { code }) },
+      !mfaToken
+    ),
 
-  verifyOTP: (data: OTPVerification) =>
-    fetchApi<ApiResponse<{ token: string }>>('/auth/otp/verify', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
+  mfaVerify: (mfaToken: string, code: string) =>
+    fetchApiWithRetry<ApiResponse<{ user: User; token: string }>>(
+      '/auth/mfa/verify',
+      { method: 'POST', body: JSON.stringify({ mfaToken, code }) },
+      false
+    ),
+
+  mfaStatus: () => fetchApiWithRetry<ApiResponse<MfaStatus>>('/auth/mfa/status'),
+
+  mfaDisable: (code: string) =>
+    fetchApiWithRetry<ApiResponse<void>>('/auth/mfa/disable', { method: 'POST', body: JSON.stringify({ code }) }),
+
+  forgotPassword: (email: string) =>
+    fetchApi<ApiResponse<void>>('/auth/password/forgot', { method: 'POST', body: JSON.stringify({ email }) }, false),
+
+  resetPassword: (email: string, code: string, newPassword: string) =>
+    fetchApi<ApiResponse<void>>('/auth/password/reset', { method: 'POST', body: JSON.stringify({ email, code, newPassword }) }, false),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    fetchApi<ApiResponse<void>>('/auth/password/change', { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) }),
+}
+
+// Shared
+export const commonApi = {
+  getBodyParts: () => fetchApiWithRetry<ApiResponse<BodyPart[]>>('/body-parts'),
+
+  /** Decrypted file as a Blob; doctors must pass the access request that grants it */
+  downloadFile: (fileId: string, requestId?: string) =>
+    fetchApiWithRetry<Blob>(
+      `/files/${encodeURIComponent(fileId)}/download${requestId ? `?requestId=${encodeURIComponent(requestId)}` : ''}`,
+      {},
+      true,
+      0,
+      true
+    ),
 }
 
 // Patient API
 export const patientApi = {
-  getProfile: () => fetchApi<ApiResponse<PatientProfile>>('/patient/profile'),
-
-  updateProfile: (data: Partial<PatientProfile>) =>
-    fetchApi<ApiResponse<PatientProfile>>('/patient/profile', {
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
-
-  getFiles: (params?: {
-    page?: number
-    limit?: number
-    category?: string
-    search?: string
-  }) => {
-    const searchParams = new URLSearchParams()
-    if (params?.page) searchParams.set('page', params.page.toString())
-    if (params?.limit) searchParams.set('limit', params.limit.toString())
-    if (params?.category) searchParams.set('category', params.category)
-    if (params?.search) searchParams.set('search', params.search)
-    return fetchApi<ApiResponse<PaginatedResponse<MedicalFile>>>(
-      `/patient/files?${searchParams.toString()}`
-    )
+  getFiles: (params?: { category?: string; search?: string; bodyPart?: string }) => {
+    const sp = new URLSearchParams()
+    if (params?.category) sp.set('category', params.category)
+    if (params?.search) sp.set('search', params.search.slice(0, 100))
+    if (params?.bodyPart) sp.set('bodyPart', params.bodyPart)
+    return fetchApiWithRetry<ApiResponse<PaginatedResponse<MedicalFile>>>(`/patient/files?${sp.toString()}`)
   },
 
+  /** Multipart: file, bodyParts (comma-separated ids), category, name?, description?, source? */
   uploadFile: (formData: FormData) =>
-    fetchApi<ApiResponse<MedicalFile>>('/patient/files', {
-      method: 'POST',
-      headers: {}, // Let browser set Content-Type with boundary
-      body: formData,
-    }),
+    fetchApiWithRetry<ApiResponse<MedicalFile>>('/patient/files', { method: 'POST', body: formData }),
 
   deleteFile: (fileId: string) =>
-    fetchApi<ApiResponse<void>>(`/patient/files/${fileId}`, {
-      method: 'DELETE',
-    }),
+    fetchApiWithRetry<ApiResponse<void>>(`/patient/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' }),
 
-  getFile: (fileId: string) =>
-    fetchApi<ApiResponse<MedicalFile>>(`/patient/files/${fileId}`),
+  getAccessRequests: () => fetchApiWithRetry<ApiResponse<AccessRequest[]>>('/patient/access-requests'),
 
-  getAccessRequests: (status?: string) => {
-    const params = status ? `?status=${status}` : ''
-    return fetchApi<ApiResponse<AccessRequest[]>>(
-      `/patient/access-requests${params}`
-    )
-  },
-
-  respondToAccessRequest: (
-    requestId: string,
-    action: 'approve' | 'reject',
-    data?: { approvedFiles?: string[]; rejectionReason?: string }
-  ) =>
-    fetchApi<ApiResponse<AccessRequest>>(
-      `/patient/access-requests/${requestId}/respond`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ action, ...data }),
-      }
+  /** Only rejection goes through here; approval always needs the OTP */
+  rejectAccessRequest: (requestId: string, rejectionReason?: string) =>
+    fetchApiWithRetry<ApiResponse<AccessRequest>>(
+      `/patient/access-requests/${encodeURIComponent(requestId)}/respond`,
+      { method: 'POST', body: JSON.stringify({ action: 'reject', rejectionReason }) }
     ),
 
   sendOTPForAccess: (requestId: string) =>
-    fetchApi<ApiResponse<void>>(
-      `/patient/access-requests/${requestId}/send-otp`,
-      {
-        method: 'POST',
-      }
-    ),
-
-  verifyAccessOTP: (requestId: string, code: string) =>
-    fetchApi<ApiResponse<AccessRequest>>(
-      `/patient/access-requests/${requestId}/verify-otp`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ code }),
-      }
-    ),
-
-  getNotifications: (unreadOnly = false) => {
-    const params = unreadOnly ? '?unread=true' : ''
-    return fetchApi<ApiResponse<Notification[]>>(
-      `/patient/notifications${params}`
-    )
-  },
-
-  markNotificationRead: (notificationId: string) =>
-    fetchApi<ApiResponse<void>>(
-      `/patient/notifications/${notificationId}/read`,
-      {
-        method: 'PATCH',
-      }
-    ),
-
-  getNFCInfo: () =>
-    fetchApi<ApiResponse<{ nfcCardId: string; isActive: boolean }>>(
-      '/patient/nfc'
-    ),
-
-  activateNFC: () =>
-    fetchApi<ApiResponse<void>>('/patient/nfc/activate', {
-      method: 'POST',
-    }),
-
-  deactivateNFC: () =>
-    fetchApi<ApiResponse<void>>('/patient/nfc/deactivate', {
-      method: 'POST',
-    }),
-}
-
-// Doctor API
-export const doctorApi = {
-  getProfile: () => fetchApi<ApiResponse<DoctorProfile>>('/doctor/profile'),
-
-  updateProfile: (data: Partial<DoctorProfile>) =>
-    fetchApi<ApiResponse<DoctorProfile>>('/doctor/profile', {
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
-
-  requestAccess: (data: {
-    patientNfcId: string
-    requestedFiles: string[] // file IDs or ['all']
-    reason: string
-  }) =>
-    fetchApi<ApiResponse<AccessRequest>>('/doctor/access-requests', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-
-  getAccessRequests: (status?: string) => {
-    const params = status ? `?status=${status}` : ''
-    return fetchApi<ApiResponse<AccessRequest[]>>(
-      `/doctor/access-requests${params}`
-    )
-  },
-
-  getApprovedFiles: (requestId: string) =>
-    fetchApi<ApiResponse<MedicalFile[]>>(
-      `/doctor/access-requests/${requestId}/files`
-    ),
-
-  revokeAccess: (requestId: string) =>
-    fetchApi<ApiResponse<void>>(
-      `/doctor/access-requests/${requestId}/revoke`,
-      {
-        method: 'POST',
-      }
-    ),
-
-  scanNFC: (nfcCardId: string, location?: string) =>
-    fetchApi<ApiResponse<{ accessRequest: AccessRequest; scanEvent: NFCScanEvent }>>(
-      '/doctor/nfc/scan',
-      {
-        method: 'POST',
-        body: JSON.stringify({ nfcCardId, location }),
-      }
-    ),
-
-  getScanHistory: () =>
-    fetchApi<ApiResponse<NFCScanEvent[]>>('/doctor/nfc/history'),
-
-  getNotifications: (unreadOnly = false) => {
-    const params = unreadOnly ? '?unread=true' : ''
-    return fetchApi<ApiResponse<Notification[]>>(
-      `/doctor/notifications${params}`
-    )
-  },
-
-  markNotificationRead: (notificationId: string) =>
-    fetchApi<ApiResponse<void>>(
-      `/doctor/notifications/${notificationId}/read`,
-      {
-        method: 'PATCH',
-      }
-    ),
-
-  // Diagnostic API
-  getBodyParts: () =>
-    fetchApi<ApiResponse<BodyPart[]>>('/doctor/diagnostic/body-parts'),
-
-  getDiagnosticReports: (params?: {
-    patientId?: string
-    bodySystem?: string
-    bodyPartId?: string
-    status?: string
-  }) => {
-    const searchParams = new URLSearchParams()
-    if (params?.patientId) searchParams.set('patientId', params.patientId)
-    if (params?.bodySystem) searchParams.set('bodySystem', params.bodySystem)
-    if (params?.bodyPartId) searchParams.set('bodyPartId', params.bodyPartId)
-    if (params?.status) searchParams.set('status', params.status)
-    return fetchApi<ApiResponse<PaginatedResponse<DiagnosticReport>>>(
-      `/doctor/diagnostic/reports?${searchParams.toString()}`
-    )
-  },
-
-  getDiagnosticReport: (reportId: string) =>
-    fetchApi<ApiResponse<DiagnosticReport>>(`/doctor/diagnostic/reports/${reportId}`),
-
-  createDiagnosticReport: (data: Partial<DiagnosticReport>) =>
-    fetchApi<ApiResponse<DiagnosticReport>>('/doctor/diagnostic/reports', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-
-  updateDiagnosticReport: (reportId: string, data: Partial<DiagnosticReport>) =>
-    fetchApi<ApiResponse<DiagnosticReport>>(`/doctor/diagnostic/reports/${reportId}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    }),
-
-  // Emergency API
-  getEmergencyReasons: () =>
-    fetchApi<ApiResponse<EmergencyReason[]>>('/doctor/emergency/reasons'),
-
-  requestEmergencyAccess: (data: {
-    patientId: string
-    reason: string
-    justification: string
-    accessLevel?: 'full' | 'summary' | 'critical_only'
-  }) =>
-    fetchApi<ApiResponse<EmergencyAccessRequest>>('/doctor/emergency/request', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-
-  getEmergencyRequests: () =>
-    fetchApi<ApiResponse<EmergencyAccessRequest[]>>('/doctor/emergency/requests'),
-
-  getEmergencyRequest: (requestId: string) =>
-    fetchApi<ApiResponse<EmergencyAccessRequest>>(`/doctor/emergency/requests/${requestId}`),
-
-  revokeEmergencyAccess: (requestId: string) =>
-    fetchApi<ApiResponse<EmergencyAccessRequest>>(
-      `/doctor/emergency/requests/${requestId}/revoke`,
+    fetchApiWithRetry<ApiResponse<{ expiresAt: string; devCode?: string }>>(
+      `/patient/access-requests/${encodeURIComponent(requestId)}/send-otp`,
       { method: 'POST' }
     ),
 
-  getEmergencyFiles: (requestId: string) =>
-    fetchApi<ApiResponse<DiagnosticReport[]>>(
-      `/doctor/emergency/requests/${requestId}/files`
+  verifyAccessOTP: (requestId: string, code: string) =>
+    fetchApiWithRetry<ApiResponse<AccessRequest>>(
+      `/patient/access-requests/${encodeURIComponent(requestId)}/verify-otp`,
+      { method: 'POST', body: JSON.stringify({ code }) }
     ),
+
+  revokeAccess: (requestId: string) =>
+    fetchApiWithRetry<ApiResponse<AccessRequest>>(
+      `/patient/access-requests/${encodeURIComponent(requestId)}/revoke`,
+      { method: 'POST' }
+    ),
+
+  getNFCInfo: () => fetchApiWithRetry<ApiResponse<NFCCardInfo>>('/patient/nfc'),
+  activateNFC: () => fetchApiWithRetry<ApiResponse<NFCCardInfo>>('/patient/nfc/activate', { method: 'POST' }),
+  deactivateNFC: () => fetchApiWithRetry<ApiResponse<NFCCardInfo>>('/patient/nfc/deactivate', { method: 'POST' }),
+  getAccessLog: () => fetchApiWithRetry<ApiResponse<AccessLogEntry[]>>('/patient/access-log'),
+
+  regenerateNFC: () => fetchApiWithRetry<ApiResponse<NFCCardInfo>>('/patient/nfc/regenerate', { method: 'POST' }),
+}
+
+// Doctor API
+export type ScanRequest = {
+  nfcCardId: string
+  location?: string
+  reason: string
+} & (
+  | { purpose: 'diagnostic'; bodyParts: string[] }
+  | { purpose: 'emergency'; emergencyReason: EmergencyReason }
+)
+
+export const doctorApi = {
+  /** Creates an access request the patient must approve; returns no patient data */
+  scanNFC: (data: ScanRequest) =>
+    fetchApiWithRetry<ApiResponse<{ accessRequest: AccessRequest; scanEvent: NFCScanEvent; patient: { id: string; name: string } }>>(
+      '/doctor/nfc/scan',
+      { method: 'POST', body: JSON.stringify({ ...data, nfcCardId: data.nfcCardId.trim().toUpperCase() }) }
+    ),
+
+  getScanHistory: () => fetchApiWithRetry<ApiResponse<NFCScanEvent[]>>('/doctor/nfc/history'),
+
+  getAccessRequests: (purpose?: AccessPurpose) =>
+    fetchApiWithRetry<ApiResponse<AccessRequest[]>>(`/doctor/access-requests${purpose ? `?purpose=${purpose}` : ''}`),
+
+  getApprovedFiles: (requestId: string) =>
+    fetchApiWithRetry<ApiResponse<MedicalFile[]>>(`/doctor/access-requests/${encodeURIComponent(requestId)}/files`),
+
+  /** Files grouped by body part: approved parts for diagnostic, full body for emergency */
+  getReport: (requestId: string) =>
+    fetchApiWithRetry<ApiResponse<ScopedReport>>(`/doctor/access-requests/${encodeURIComponent(requestId)}/report`),
+
+  revokeAccess: (requestId: string) =>
+    fetchApiWithRetry<ApiResponse<AccessRequest>>(
+      `/doctor/access-requests/${encodeURIComponent(requestId)}/revoke`,
+      { method: 'POST' }
+    ),
+
+  getEmergencyReasons: () =>
+    fetchApiWithRetry<ApiResponse<{ value: EmergencyReason; label: string }[]>>('/doctor/emergency/reasons'),
 }
 
 // Admin API
 export const adminApi = {
-  getStats: () =>
-    fetchApi<ApiResponse<SystemStats>>('/admin/stats'),
+  getStats: () => fetchApiWithRetry<ApiResponse<SystemStats>>('/admin/stats'),
 
   getUsers: (params?: { page?: number; limit?: number; role?: string }) => {
-    const searchParams = new URLSearchParams()
-    if (params?.page) searchParams.set('page', params.page.toString())
-    if (params?.limit) searchParams.set('limit', params.limit.toString())
-    if (params?.role) searchParams.set('role', params.role)
-    return fetchApi<ApiResponse<PaginatedResponse<User>>>(
-      `/admin/users?${searchParams.toString()}`
-    )
+    const sp = new URLSearchParams()
+    if (params?.page) sp.set('page', params.page.toString())
+    if (params?.limit) sp.set('limit', params.limit.toString())
+    if (params?.role) sp.set('role', params.role)
+    return fetchApiWithRetry<ApiResponse<PaginatedResponse<User>>>(`/admin/users?${sp.toString()}`)
   },
 
-  getUser: (userId: string) =>
-    fetchApi<ApiResponse<User>>(`/admin/users/${userId}`),
-
   updateUser: (userId: string, data: Partial<User>) =>
-    fetchApi<ApiResponse<User>>(`/admin/users/${userId}`, {
+    fetchApiWithRetry<ApiResponse<User>>(`/admin/users/${encodeURIComponent(userId)}`, {
       method: 'PUT',
-      body: JSON.stringify(data),
+      body: JSON.stringify(sanitizeObject(data)),
     }),
 
   deleteUser: (userId: string) =>
-    fetchApi<ApiResponse<void>>(`/admin/users/${userId}`, {
-      method: 'DELETE',
-    }),
+    fetchApiWithRetry<ApiResponse<void>>(`/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
 
-  // Screening API
-  getScreeningQueue: (params?: { page?: number; limit?: number; status?: string }) => {
-    const searchParams = new URLSearchParams()
-    if (params?.page) searchParams.set('page', params.page.toString())
-    if (params?.limit) searchParams.set('limit', params.limit.toString())
-    if (params?.status) searchParams.set('status', params.status)
-    return fetchApi<ApiResponse<PaginatedResponse<ScreeningRequest>>>(
-      `/admin/screening?${searchParams.toString()}`
-    )
-  },
+  getScreeningQueue: (params?: { status?: string }) =>
+    fetchApiWithRetry<ApiResponse<PaginatedResponse<ScreeningRequest>>>(
+      `/admin/screening${params?.status ? `?status=${encodeURIComponent(params.status)}` : ''}`
+    ),
 
-  getScreeningRequest: (requestId: string) =>
-    fetchApi<ApiResponse<ScreeningRequest>>(`/admin/screening/${requestId}`),
+  /** Opening a document is recorded; approval requires both to have been opened */
+  getScreeningDocument: (requestId: string, kind: 'idDocument' | 'selfie') =>
+    fetchApiWithRetry<Blob>(
+      `/admin/screening/${encodeURIComponent(requestId)}/documents/${kind}`,
+      {},
+      true,
+      0,
+      true
+    ),
 
   reviewScreeningRequest: (requestId: string, data: {
     action: 'approve' | 'reject' | 'request_info'
     notes?: string
     rejectionReason?: string
+    identityConfirmed?: boolean
   }) =>
-    fetchApi<ApiResponse<ScreeningRequest>>(`/admin/screening/${requestId}/review`, {
+    fetchApiWithRetry<ApiResponse<ScreeningRequest>>(`/admin/screening/${encodeURIComponent(requestId)}/review`, {
       method: 'POST',
-      body: JSON.stringify(data),
+      body: JSON.stringify(sanitizeObject(data)),
     }),
 
-  getAuditLogs: (params?: {
-    page?: number
-    limit?: number
-    userId?: string
-    action?: string
-    severity?: string
-  }) => {
-    const searchParams = new URLSearchParams()
-    if (params?.page) searchParams.set('page', params.page.toString())
-    if (params?.limit) searchParams.set('limit', params.limit.toString())
-    if (params?.userId) searchParams.set('userId', params.userId)
-    if (params?.action) searchParams.set('action', params.action)
-    if (params?.severity) searchParams.set('severity', params.severity)
-    return fetchApi<ApiResponse<PaginatedResponse<AuditLogEntry>>>(
-      `/admin/audit-logs?${searchParams.toString()}`
-    )
+  getAuditLogs: (params?: { page?: number; limit?: number; userId?: string; action?: string; severity?: string }) => {
+    const sp = new URLSearchParams()
+    if (params?.page) sp.set('page', params.page.toString())
+    if (params?.limit) sp.set('limit', params.limit.toString())
+    if (params?.userId) sp.set('userId', params.userId)
+    if (params?.action) sp.set('action', params.action)
+    if (params?.severity) sp.set('severity', params.severity)
+    return fetchApiWithRetry<ApiResponse<PaginatedResponse<AuditLogEntry>>>(`/admin/audit-logs?${sp.toString()}`)
   },
 }
 
-// Auth - CAPTCHA & Screening
+// Self-registration with verification
 export const authScreeningApi = {
-  getCaptcha: () =>
-    fetchApi<ApiResponse<CaptchaChallenge>>('/auth/captcha'),
+  getCaptcha: () => fetchApiWithRetry<ApiResponse<CaptchaChallenge>>('/auth/captcha', {}, false),
 
-  verifyCaptcha: (captchaId: string, answer: string) =>
-    fetchApi<ApiResponse<{ valid: boolean }>>('/auth/captcha/verify', {
-      method: 'POST',
-      body: JSON.stringify({ captchaId, answer }),
-    }),
+  sendCode: (channel: 'email' | 'phone', target: string) =>
+    fetchApiWithRetry<ApiResponse<{ verificationId: string; expiresAt: string; devCode?: string }>>(
+      '/auth/screening/send-code',
+      { method: 'POST', body: JSON.stringify({ channel, target }) },
+      false
+    ),
 
-  submitScreening: (data: {
-    name: string
-    email: string
-    password: string
-    phone: string
-    dateOfBirth: string
-    governmentId: {
-      type: 'aadhaar' | 'passport' | 'drivers_license' | 'national_id'
-      number: string
-      documentUrl: string
-    }
-    selfieUrl: string
-    captchaId: string
-    captchaAnswer: string
-  }) =>
-    fetchApi<ApiResponse<{ screeningId: string; status: string; message: string }>>(
+  verifyCode: (verificationId: string, code: string) =>
+    fetchApiWithRetry<ApiResponse<{ verified: boolean }>>(
+      '/auth/screening/verify-code',
+      { method: 'POST', body: JSON.stringify({ verificationId, code }) },
+      false
+    ),
+
+  /** Multipart: applicant fields + idDocument + selfie files */
+  submitScreening: (form: FormData) =>
+    fetchApiWithRetry<ApiResponse<{ screeningId: string; status: string; message: string }>>(
       '/auth/screening/submit',
-      { method: 'POST', body: JSON.stringify(data) }
+      { method: 'POST', body: form },
+      false
     ),
 }
 

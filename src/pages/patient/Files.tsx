@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Upload,
   Search,
@@ -15,13 +16,16 @@ import { Button } from '../../components/ui/Button'
 import { Badge, StatusBadge } from '../../components/ui/Badge'
 import { Dropdown } from '../../components/ui/Dropdown'
 import { Modal } from '../../components/ui/Modal'
-import { FileUpload } from '../../components/ui/FileUpload'
+import { UploadReportForm } from '../../components/medical/UploadReportForm'
+import { downloadMedicalFile } from '../../lib/files'
+import { commonApi } from '../../lib/api'
+import { useBodyParts } from '../../hooks/useBodyParts'
 import { Tabs, TabPanel } from '../../components/ui/Tabs'
 import { useFileStore } from '../../stores/fileStore'
 import { patientApi } from '../../lib/api'
 import { formatFileSize, formatDate, getFileCategoryLabel, getFileCategoryColor, getFileTypeIcon } from '../../lib/utils'
 import { cn } from '../../lib/utils'
-import type { FileCategory } from '../../types'
+import type { FileCategory, MedicalFile } from '../../types'
 import toast from 'react-hot-toast'
 
 const categories = [
@@ -40,10 +44,12 @@ type CategoryValue = typeof categories[number]['value']
 export function PatientFiles() {
   const { files, filters, setFilters, getFilteredFiles, setFiles, addFile, deleteFile } = useFileStore()
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false)
-  const [selectedFile, setSelectedFile] = useState<typeof files[0] | null>(null)
+  const [selectedFile, setSelectedFile] = useState<MedicalFile | null>(null)
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
   const [viewModalOpen, setViewModalOpen] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
+  const [view, setView] = useState<'grid' | 'list'>('grid')
+  const navigate = useNavigate()
 
   useEffect(() => {
     loadFiles()
@@ -62,37 +68,25 @@ export function PatientFiles() {
     }
   }
 
-  const handleUpload = async (uploadFiles: File[]) => {
-    setIsLoading(true)
-    for (const file of uploadFiles) {
-      try {
-        const formData = new FormData()
-        formData.append('file', file)
-        formData.append('category', filters.category === 'all' ? 'other' : filters.category)
-
-        const response = await patientApi.uploadFile(formData)
-        if (response.success && response.data) {
-          addFile(response.data)
-          toast.success(`${file.name} uploaded successfully`)
-        }
-      } catch (error) {
-        toast.error(`Failed to upload ${file.name}`)
-      }
-    }
-    setIsLoading(false)
-    setIsUploadModalOpen(false)
-  }
-
+  const [isDeleting, setIsDeleting] = useState(false)
   const handleDelete = async (id: string) => {
+    setIsDeleting(true)
     try {
       await patientApi.deleteFile(id)
       deleteFile(id)
+      if (selectedFile?.id === id) {
+        setViewModalOpen(false)
+        setSelectedFile(null)
+      }
       toast.success('File deleted')
+      setDeleteConfirmId(null)
     } catch (error) {
-      toast.error('Failed to delete file')
+      toast.error(error instanceof Error ? error.message : 'Failed to delete file')
+    } finally {
+      setIsDeleting(false)
     }
-    setDeleteConfirmId(null)
   }
+  const fileToDelete = files.find((f) => f.id === deleteConfirmId)
 
   const filteredFiles = getFilteredFiles()
 
@@ -165,29 +159,29 @@ export function PatientFiles() {
             </div>
           ) : (
             <>
-              <Tabs tabs={tabs} activeTab="grid" onChange={() => {}} className="mb-4" />
-              <TabPanel id="grid" activeTab="grid">
+              <Tabs tabs={tabs} activeTab={view} onChange={(id) => setView(id as 'grid' | 'list')} className="mb-4" />
+              <TabPanel id="grid" activeTab={view}>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                   {filteredFiles.map((file) => (
                     <FileCard
                       key={file.id}
                       file={file}
                       onView={() => { setSelectedFile(file); setViewModalOpen(true); }}
-                      onDownload={() => { /* download logic */ }}
+                      onDownload={() => downloadMedicalFile(file)}
                       onDelete={() => setDeleteConfirmId(file.id)}
-                      onShare={() => { /* share logic */ }}
+                      onShare={() => navigate('/nfc')}
                     />
                   ))}
                 </div>
               </TabPanel>
-              <TabPanel id="list" activeTab="list">
+              <TabPanel id="list" activeTab={view}>
                 <div className="space-y-2">
                   {filteredFiles.map((file) => (
                     <FileRow
                       key={file.id}
                       file={file}
                       onView={() => { setSelectedFile(file); setViewModalOpen(true); }}
-                      onDownload={() => { /* download logic */ }}
+                      onDownload={() => downloadMedicalFile(file)}
                       onDelete={() => setDeleteConfirmId(file.id)}
                     />
                   ))}
@@ -198,22 +192,28 @@ export function PatientFiles() {
         </CardContent>
       </Card>
 
-      <UploadModal isOpen={isUploadModalOpen} onClose={() => setIsUploadModalOpen(false)} onUpload={handleUpload} />
+      <UploadModal
+        isOpen={isUploadModalOpen}
+        onClose={() => setIsUploadModalOpen(false)}
+        onUploaded={(f) => { addFile(f); setIsUploadModalOpen(false) }}
+      />
 
       <ViewFileModal
         isOpen={viewModalOpen}
         onClose={() => { setViewModalOpen(false); setSelectedFile(null); }}
         file={selectedFile}
+        onDelete={(id) => setDeleteConfirmId(id)}
       />
 
       <ConfirmDialog
         isOpen={!!deleteConfirmId}
         onClose={() => setDeleteConfirmId(null)}
         onConfirm={() => deleteConfirmId && handleDelete(deleteConfirmId)}
-        title="Delete File"
-        message="Are you sure you want to delete this file? This action cannot be undone."
+        title="Delete file?"
+        message={`"${fileToDelete?.name ?? 'This file'}" will be permanently deleted from your record. Doctors with current access will no longer see it. This cannot be undone.`}
         confirmText="Delete"
         variant="danger"
+        loading={isDeleting}
       />
     </div>
   )
@@ -274,6 +274,10 @@ function FileCard({ file, onView, onDownload, onDelete, onShare }: FileCardProps
         </div>
         <div className="flex items-center justify-between pt-2 border-t border-gray-100">
           <StatusBadge status={file.status || 'uploaded'} />
+          <div className="flex items-center gap-1">
+          <button onClick={onDelete} className="p-1 rounded hover:bg-red-50 text-gray-400 hover:text-red-600" aria-label={`Delete ${file.name}`} title="Delete">
+            <Trash2 className="w-4 h-4" />
+          </button>
           <Dropdown
             trigger={
               <button className="p-1 rounded hover:bg-gray-100" aria-label="More options">
@@ -294,6 +298,7 @@ function FileCard({ file, onView, onDownload, onDelete, onShare }: FileCardProps
             }}
             align="right"
           />
+          </div>
         </div>
       </div>
     </div>
@@ -342,6 +347,9 @@ function FileRow({ file, onView, onDownload, onDelete }: FileRowProps) {
         <button onClick={onView} className="p-2 rounded hover:bg-gray-100" aria-label="View">
           <Eye className="w-4 h-4 text-gray-500" />
         </button>
+        <button onClick={onDelete} className="p-2 rounded hover:bg-red-50 text-gray-500 hover:text-red-600" aria-label={`Delete ${file.name}`} title="Delete">
+          <Trash2 className="w-4 h-4" />
+        </button>
         <Dropdown
           trigger={
             <button className="p-2 rounded hover:bg-gray-100" aria-label="More options">
@@ -367,19 +375,19 @@ function FileRow({ file, onView, onDownload, onDelete }: FileRowProps) {
 interface UploadModalProps {
   isOpen: boolean
   onClose: () => void
-  onUpload: (files: File[]) => Promise<void>
+  onUploaded: (file: MedicalFile) => void
 }
 
-function UploadModal({ isOpen, onClose, onUpload }: UploadModalProps) {
+function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Upload Medical Files"
-      description="Drag and drop files or click to browse. Maximum 50MB per file."
+      title="Upload a medical report"
+      description="Files are checked and encrypted before they are stored."
       size="lg"
     >
-      <FileUpload onUpload={onUpload} maxSizeMB={50} maxFiles={10} />
+      <UploadReportForm onUploaded={onUploaded} onCancel={onClose} />
     </Modal>
   )
 }
@@ -387,40 +395,46 @@ function UploadModal({ isOpen, onClose, onUpload }: UploadModalProps) {
 interface ViewFileModalProps {
   isOpen: boolean
   onClose: () => void
-  file: {
-    id: string
-    name: string
-    category: string
-    size: number
-    mimeType: string
-    uploadedAt: string
-    status?: string
-    url?: string
-    description?: string
-  } | null
+  file: MedicalFile | null
+  onDelete: (id: string) => void
 }
 
-function ViewFileModal({ isOpen, onClose, file }: ViewFileModalProps) {
+function ViewFileModal({ isOpen, onClose, file, onDelete }: ViewFileModalProps) {
+  const { nameOf } = useBodyParts()
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const isImage = !!file && (file.mimeType === 'image/png' || file.mimeType === 'image/jpeg')
+
+  // Images are previewed from an authenticated, in-memory blob (never a public URL)
+  useEffect(() => {
+    if (!isOpen || !file || !isImage) return
+    let url: string | null = null
+    let cancelled = false
+    commonApi.downloadFile(file.id)
+      .then((blob) => {
+        if (cancelled) return
+        url = URL.createObjectURL(blob)
+        setPreviewUrl(url)
+      })
+      .catch(() => !cancelled && setPreviewUrl(null))
+    return () => {
+      cancelled = true
+      if (url) URL.revokeObjectURL(url)
+      setPreviewUrl(null)
+    }
+  }, [isOpen, file, isImage])
+
   if (!file) return null
 
-  const isImage = file.mimeType.startsWith('image/')
-  const isPDF = file.mimeType === 'application/pdf'
-
   return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title={file.name}
-      size="xl"
-    >
+    <Modal isOpen={isOpen} onClose={onClose} title={file.name} size="xl">
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className={cn('w-12 h-12 rounded-lg flex items-center justify-center', getFileCategoryColor(file.category as FileCategory))}>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className={cn('w-12 h-12 rounded-lg flex items-center justify-center flex-shrink-0', getFileCategoryColor(file.category as FileCategory))}>
               {getFileTypeIcon(file.mimeType)}
             </div>
-            <div>
-              <p className="font-medium text-gray-900">{file.name}</p>
+            <div className="min-w-0">
+              <p className="font-medium text-gray-900 truncate">{file.name}</p>
               <p className="text-sm text-gray-500">
                 {getFileCategoryLabel(file.category as FileCategory)} • {formatFileSize(file.size)} • {formatDate(file.uploadedAt)}
               </p>
@@ -429,40 +443,37 @@ function ViewFileModal({ isOpen, onClose, file }: ViewFileModalProps) {
           <StatusBadge status={file.status || 'uploaded'} />
         </div>
 
-        <div className="aspect-video rounded-lg bg-gray-100 overflow-hidden">
-          {isImage && file.url && (
-            <img src={file.url} alt={file.name} className="w-full h-full object-contain" />
-          )}
-          {isPDF && (
-            <div className="w-full h-full flex items-center justify-center">
-              <iframe
-                src={file.url || ''}
-                className="w-full h-full border-0"
-                title={file.name}
-              />
-            </div>
-          )}
-          {!isImage && !isPDF && (
-            <div className="w-full h-full flex flex-col items-center justify-center text-gray-500">
+        {file.bodyParts && file.bodyParts.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {file.bodyParts.map((b) => <Badge key={b} variant="medical" size="sm">{nameOf(b)}</Badge>)}
+            {file.source === 'nfc_tap' && <Badge variant="gray" size="sm">Added by card tap</Badge>}
+          </div>
+        )}
+
+        <div className="aspect-video rounded-lg bg-gray-100 overflow-hidden flex items-center justify-center">
+          {isImage && previewUrl ? (
+            <img src={previewUrl} alt={file.name} className="w-full h-full object-contain" />
+          ) : (
+            <div className="flex flex-col items-center justify-center text-gray-500 p-6 text-center">
               <FileText className="w-16 h-16 mb-4" />
-              <p>Preview not available for this file type</p>
-              <Button className="mt-4" onClick={() => file.url && window.open(file.url, '_blank')}>
-                Open in New Tab
-              </Button>
+              <p>{isImage ? 'Loading preview...' : 'Download the file to open it'}</p>
             </div>
           )}
         </div>
 
         {file.description && (
           <div className="p-4 bg-gray-50 rounded-lg">
-            <h4 className="font-medium text-gray-900 mb-2">Description</h4>
+            <h4 className="font-medium text-gray-900 mb-2">Notes</h4>
             <p className="text-gray-600">{file.description}</p>
           </div>
         )}
 
         <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
+          <Button variant="danger" leftIcon={<Trash2 className="w-4 h-4" />} onClick={() => onDelete(file.id)} className="mr-auto">
+            Delete
+          </Button>
           <Button variant="secondary" onClick={onClose}>Close</Button>
-          <Button leftIcon={<Download className="w-4 h-4" />} onClick={() => file.url && window.open(file.url, '_blank')}>
+          <Button leftIcon={<Download className="w-4 h-4" />} onClick={() => downloadMedicalFile(file)}>
             Download
           </Button>
         </div>

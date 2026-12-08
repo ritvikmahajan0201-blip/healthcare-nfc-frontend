@@ -1,418 +1,235 @@
-import { useState, useEffect } from 'react'
-import {
-  Wifi,
-  Scan,
-  X,
-  CheckCircle,
-  User,
-  Building,
-  Eye,
-  RefreshCw,
-  AlertCircle,
-} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import toast from 'react-hot-toast'
+import { Nfc, Stethoscope, AlertTriangle, CheckCircle, Send, MapPin, Clock } from 'lucide-react'
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/Card'
 import { Button } from '../../components/ui/Button'
-import { Input } from '../../components/ui/Input'
-import { StatusBadge } from '../../components/ui/Badge'
-import { Modal } from '../../components/ui/Modal'
-import { Progress } from '../../components/ui/Progress'
-import { useAuthStore } from '../../stores/authStore'
-import { useAccessStore } from '../../stores/accessStore'
-import { doctorApi } from '../../lib/api'
-import { formatRelativeTime, formatDateTime } from '../../lib/utils'
+import { Input, Textarea } from '../../components/ui/Input'
+import { Badge } from '../../components/ui/Badge'
+import { BodyPartPicker } from '../../components/medical/BodyPartPicker'
+import { doctorApi, type ScanRequest } from '../../lib/api'
+import { NFC_CARD_RE, isWebNfcSupported, readCardFromTag } from '../../lib/nfc'
+import { useBodyParts } from '../../hooks/useBodyParts'
 import { cn } from '../../lib/utils'
-import toast from 'react-hot-toast'
+import type { AccessPurpose, AccessRequest, EmergencyReason } from '../../types'
 
 export function DoctorScan() {
-  const { doctorProfile: _doctorProfile } = useAuthStore()
-  const { addNFCScanEvent } = useAccessStore()
-  const [scanMode, setScanMode] = useState<'manual' | 'camera'>('manual')
-  const [nfcCardId, setNfcCardId] = useState('')
+  const [params] = useSearchParams()
+  const [purpose, setPurpose] = useState<AccessPurpose>(params.get('purpose') === 'emergency' ? 'emergency' : 'diagnostic')
+  const [cardId, setCardId] = useState('')
+  const [bodyParts, setBodyParts] = useState<string[]>([])
+  const [emergencyReason, setEmergencyReason] = useState<EmergencyReason | ''>('')
+  const [reasons, setReasons] = useState<{ value: EmergencyReason; label: string }[]>([])
+  const [reason, setReason] = useState('')
   const [location, setLocation] = useState('')
-  const [isScanning, setIsScanning] = useState(false)
-  const [scanResult, setScanResult] = useState<{
-    accessRequest: {
-      id: string
-      patientName: string
-      patientAge: number
-      status: string
-      requestedFiles: string[]
-      expiresAt: string
-    }
-    scanEvent: {
-      id: string
-      scannedAt: string
-      location?: string
-    }
-  } | null>(null)
-  const [showResultModal, setShowResultModal] = useState(false)
-  const [recentScans, setRecentScans] = useState<Array<{
-    id: string
-    patientName: string
-    patientAge: number
-    scannedAt: string
-    location?: string
-    status: string
-  }>>([])
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [submitting, setSubmitting] = useState(false)
+  const [reading, setReading] = useState(false)
+  const [sent, setSent] = useState<{ request: AccessRequest; patientName: string } | null>(null)
+  const readAbort = useRef<AbortController | null>(null)
+  const { nameOf } = useBodyParts()
+  const nfcSupported = isWebNfcSupported()
 
   useEffect(() => {
-    loadRecentScans()
+    doctorApi.getEmergencyReasons().then((r) => setReasons(r.data ?? []), () => setReasons([]))
+    return () => readAbort.current?.abort()
   }, [])
 
-  const loadRecentScans = async () => {
+  const readTag = async () => {
+    readAbort.current?.abort()
+    const ctrl = new AbortController()
+    readAbort.current = ctrl
+    setReading(true)
     try {
-      const response = await doctorApi.getScanHistory()
-      if (response.success && response.data) {
-        setRecentScans(response.data.map(scan => ({
-          id: scan.id,
-          patientName: 'Patient', // Would come from API
-          patientAge: 0,
-          scannedAt: scan.scannedAt,
-          location: scan.location,
-          status: scan.accessRequestId ? 'completed' : 'failed',
-        })))
-      }
-    } catch (error) {
-      // Ignore error for demo
-    }
-  }
-
-  const handleManualScan = async () => {
-    if (!nfcCardId.trim()) {
-      toast.error('Please enter NFC Card ID')
-      return
-    }
-
-    setIsScanning(true)
-    try {
-      const response = await doctorApi.scanNFC(nfcCardId.trim(), location.trim() || undefined)
-      if (response.success && response.data) {
-        const { accessRequest, scanEvent } = response.data
-        setScanResult({
-          accessRequest: {
-            id: accessRequest.id,
-            patientName: 'Patient Name', // Would come from API
-            patientAge: 35,
-            status: accessRequest.status,
-            requestedFiles: accessRequest.requestedFiles,
-            expiresAt: accessRequest.expiresAt,
-          },
-          scanEvent: {
-            id: scanEvent.id,
-            scannedAt: scanEvent.scannedAt,
-            location: scanEvent.location,
-          },
-        })
-        addNFCScanEvent(scanEvent)
-        toast.success('NFC card scanned successfully')
-        setShowResultModal(true)
-        setNfcCardId('')
-        setLocation('')
-        loadRecentScans()
-      }
-    } catch (error) {
-      toast.error('Scan failed. Please check the NFC Card ID and try again.')
+      const id = await readCardFromTag(ctrl.signal)
+      setCardId(id)
+      setErrors((e) => ({ ...e, cardId: '' }))
+      toast.success('Card read')
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') toast.error((e as Error).message)
     } finally {
-      setIsScanning(false)
+      ctrl.abort()
+      setReading(false)
     }
   }
 
-  const handleCameraScan = () => {
-    // In a real app, this would use Web NFC API or a camera-based scanner
-    toast('Camera-based NFC scanning requires Web NFC API support', { icon: 'ℹ️' })
-    // Simulate a scan for demo
-    setTimeout(() => {
-      setNfcCardId('NFC-' + Math.random().toString(36).substr(2, 12).toUpperCase())
-      toast.success('NFC card detected!')
-    }, 1000)
-  }
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const id = cardId.trim().toUpperCase()
+    const next: Record<string, string> = {}
+    if (!NFC_CARD_RE.test(id)) next.cardId = 'Enter a valid card ID (NFC-XXXX-XXXX-XXXX)'
+    if (purpose === 'diagnostic' && bodyParts.length === 0) next.bodyParts = 'Choose the body parts you need data for'
+    if (purpose === 'emergency' && !emergencyReason) next.emergencyReason = 'Choose the emergency'
+    if (reason.trim().length < 10) next.reason = 'Describe the clinical reason (at least 10 characters)'
+    setErrors(next)
+    if (Object.keys(next).length) return
 
-  const handleViewFiles = async () => {
-    if (!scanResult) return
+    const payload: ScanRequest = purpose === 'diagnostic'
+      ? { purpose, nfcCardId: id, bodyParts, reason: reason.trim(), location: location.trim() || undefined }
+      : { purpose, nfcCardId: id, emergencyReason: emergencyReason as EmergencyReason, reason: reason.trim(), location: location.trim() || undefined }
+
+    setSubmitting(true)
     try {
-      const response = await doctorApi.getApprovedFiles(scanResult.accessRequest.id)
-      if (response.success && response.data) {
-        // Navigate to files view or show in modal
-        toast.success(`${response.data.length} files available for viewing`)
-      }
-    } catch (error) {
-      toast.error('Failed to load files')
+      const res = await doctorApi.scanNFC(payload)
+      if (res.data) setSent({ request: res.data.accessRequest, patientName: res.data.patient.name })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not send the request')
+    } finally {
+      setSubmitting(false)
     }
+  }
+
+  const reset = () => {
+    setSent(null)
+    setCardId('')
+    setBodyParts([])
+    setEmergencyReason('')
+    setReason('')
+  }
+
+  if (sent) {
+    const emergency = sent.request.purpose === 'emergency'
+    return (
+      <div className="max-w-2xl mx-auto space-y-6 animate-in">
+        <Card className="p-8 text-center space-y-4">
+          <CheckCircle className="mx-auto w-14 h-14 text-green-600" />
+          <h1 className="text-2xl font-display font-bold text-gray-900">Request sent to {sent.patientName}</h1>
+          <p className="text-gray-600">
+            The patient must approve it with a one-time code before you can see anything.
+            {emergency ? ' Emergency requests are shown to the patient first and expire after 2 hours.' : ' The request expires after 24 hours.'}
+          </p>
+          <div className="flex flex-wrap justify-center gap-1.5">
+            {(sent.request.bodyParts ?? []).map((b) => <Badge key={b} variant={b === 'full_body' ? 'danger' : 'medical'}>{nameOf(b)}</Badge>)}
+          </div>
+          <div className="flex flex-col sm:flex-row justify-center gap-2 pt-2">
+            <Link to={emergency ? '/doctor/emergency' : '/doctor/diagnostic'}>
+              <Button className="w-full">Track this request</Button>
+            </Link>
+            <Button variant="secondary" onClick={reset}>Scan another card</Button>
+          </div>
+        </Card>
+      </div>
+    )
   }
 
   return (
-    <div className="space-y-6 animate-in">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-display font-bold text-gray-900">Scan NFC Card</h1>
-          <p className="text-gray-600 mt-1">Scan a patient's NFC wristband to request access to their medical records</p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" leftIcon={<RefreshCw className="w-4 h-4" />} onClick={loadRecentScans}>
-            Refresh History
-          </Button>
-        </div>
+    <div className="max-w-3xl mx-auto space-y-6 animate-in">
+      <div>
+        <h1 className="text-2xl font-display font-bold text-gray-900">Scan patient card</h1>
+        <p className="text-gray-600 mt-1">Read the patient's card, say what you need, and the patient approves it on their phone.</p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <Card className="lg:col-span-2">
+      <form onSubmit={submit} className="space-y-6" noValidate>
+        <Card>
           <CardHeader>
-            <CardTitle>Scan Patient NFC Card</CardTitle>
-            <CardDescription>Enter the NFC Card ID manually or use camera scanning</CardDescription>
+            <CardTitle>1. Patient card</CardTitle>
+            <CardDescription>{nfcSupported ? 'Tap the wristband on this phone, or type the ID.' : 'Type the ID from the wristband or the patient’s app.'}</CardDescription>
           </CardHeader>
-          <CardContent className="space-y-6">
-            <div className="flex gap-2" role="tablist" aria-label="Scan method">
-              <button
-                role="tab"
-                aria-selected={scanMode === 'manual'}
-                onClick={() => setScanMode('manual')}
-                className={cn(
-                  'flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-all',
-                  scanMode === 'manual'
-                    ? 'bg-medical-50 text-medical-700'
-                    : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'
-                )}
-              >
-                <Wifi className="w-4 h-4 inline mr-2" /> Manual Entry
-              </button>
-              <button
-                role="tab"
-                aria-selected={scanMode === 'camera'}
-                onClick={() => setScanMode('camera')}
-                className={cn(
-                  'flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-all',
-                  scanMode === 'camera'
-                    ? 'bg-medical-50 text-medical-700'
-                    : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'
-                )}
-              >
-                <Scan className="w-4 h-4 inline mr-2" /> Camera Scan
-              </button>
-            </div>
-
-            {scanMode === 'manual' && (
-              <div className="space-y-4">
-                <Input
-                  label="NFC Card ID"
-                  placeholder="NFC-XXXX-XXXX-XXXX"
-                  value={nfcCardId}
-                  onChange={(e) => setNfcCardId(e.target.value.toUpperCase())}
-                  leftIcon={<Wifi className="w-5 h-5" />}
-                  autoComplete="off"
-                  autoFocus
-                />
-                <Input
-                  label="Location (Optional)"
-                  placeholder="Emergency Room, Ward 3, etc."
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  leftIcon={<Building className="w-5 h-5" />}
-                />
-                <Button
-                  className="w-full"
-                  size="lg"
-                  onClick={handleManualScan}
-                  loading={isScanning}
-                  leftIcon={<Wifi className="w-5 h-5" />}
-                >
-                  {isScanning ? 'Scanning...' : 'Scan NFC Card'}
-                </Button>
-              </div>
+          <CardContent className="space-y-3">
+            {nfcSupported && (
+              <Button type="button" variant="secondary" className="w-full" leftIcon={<Nfc className="w-4 h-4" />} onClick={readTag} loading={reading}>
+                {reading ? 'Hold the wristband to the back of the phone...' : 'Tap wristband to read'}
+              </Button>
             )}
-
-            {scanMode === 'camera' && (
-              <div className="space-y-4 text-center py-8">
-                <div className="relative">
-                  <div className="w-48 h-48 mx-auto rounded-2xl border-4 border-dashed border-medical-300 bg-medical-50 flex items-center justify-center">
-                    <div className="text-center">
-                      <Wifi className="w-16 h-16 text-medical-300 mx-auto mb-4 animate-pulse" />
-                      <p className="text-gray-600">Position NFC card within frame</p>
-                      <p className="text-sm text-gray-400 mt-1">Web NFC API required</p>
-                    </div>
-                  </div>
-                  <div className="absolute -top-4 -right-4 w-8 h-8 rounded-full bg-medical-600 text-white flex items-center justify-center animate-pulse">
-                    <span className="text-sm font-bold">NFC</span>
-                  </div>
-                </div>
-                <Button
-                  className="w-full"
-                  size="lg"
-                  onClick={handleCameraScan}
-                  loading={isScanning}
-                  leftIcon={<Scan className="w-5 h-5" />}
-                >
-                  {isScanning ? 'Scanning...' : 'Start Camera Scan'}
-                </Button>
-                <p className="text-sm text-gray-500">
-                  Or <button onClick={() => setScanMode('manual')} className="text-medical-600 hover:underline">enter manually</button>
-                </p>
-              </div>
-            )}
-
-            <div className="p-4 bg-gray-50 rounded-xl border border-gray-100">
-              <h4 className="font-medium text-gray-900 flex items-center gap-2">
-                <Info className="w-5 h-5 text-medical-600" />
-                How Scanning Works
-              </h4>
-              <ul className="mt-3 space-y-2 text-sm text-gray-600">
-                <li className="flex items-center gap-2">1. Patient taps their NFC wristband on your reader</li>
-                <li className="flex items-center gap-2">2. System creates an access request automatically</li>
-                <li className="flex items-center gap-2">3. Patient receives OTP to approve the request</li>
-                <li className="flex items-center gap-2">4. Once approved, you can view authorized files</li>
-              </ul>
-            </div>
+            <Input
+              label="Card ID"
+              placeholder="NFC-XXXX-XXXX-XXXX"
+              value={cardId}
+              maxLength={30}
+              onChange={(e) => setCardId(e.target.value.toUpperCase())}
+              error={errors.cardId}
+              className="font-mono"
+              autoComplete="off"
+            />
           </CardContent>
         </Card>
 
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <History className="w-5 h-5 text-medical-600" />
-              Recent Scans
-            </CardTitle>
-            <CardDescription>Your latest NFC scan activity</CardDescription>
+            <CardTitle>2. What do you need?</CardTitle>
+            <CardDescription>Ask only for what the treatment needs. The patient sees exactly this.</CardDescription>
           </CardHeader>
-          <CardContent>
-            {recentScans.length === 0 ? (
-              <div className="text-center py-8">
-                <Wifi className="mx-auto w-12 h-12 text-gray-300 mb-4" />
-                <h3 className="text-lg font-medium text-gray-900">No scans yet</h3>
-                <p className="text-gray-500 mt-1">Scan your first patient NFC card</p>
-              </div>
+          <CardContent className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="Request type">
+              {([
+                { id: 'diagnostic', title: 'Diagnostic', text: 'Reports for specific body parts', icon: Stethoscope },
+                { id: 'emergency', title: 'Emergency', text: 'Full-body report, life-threatening only', icon: AlertTriangle },
+              ] as const).map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={purpose === o.id}
+                  onClick={() => setPurpose(o.id)}
+                  className={cn(
+                    'flex items-start gap-3 p-4 rounded-xl border-2 text-left transition-colors',
+                    purpose === o.id
+                      ? o.id === 'emergency' ? 'border-red-500 bg-red-50' : 'border-medical-500 bg-medical-50'
+                      : 'border-gray-200 hover:border-gray-300'
+                  )}
+                >
+                  <o.icon className={cn('w-6 h-6 flex-shrink-0', o.id === 'emergency' ? 'text-red-600' : 'text-medical-600')} />
+                  <span>
+                    <span className="block font-semibold text-gray-900">{o.title}</span>
+                    <span className="block text-sm text-gray-600">{o.text}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            {purpose === 'diagnostic' ? (
+              <BodyPartPicker value={bodyParts} onChange={setBodyParts} label="Body parts you need data for" error={errors.bodyParts} />
             ) : (
               <div className="space-y-3">
-                {recentScans.slice(0, 10).map((scan) => (
-                  <div key={scan.id} className="p-3 rounded-lg hover:bg-gray-50 transition-colors">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-medical-100 flex items-center justify-center">
-                          <User className="w-5 h-5 text-medical-600" />
-                        </div>
-                        <div>
-                          <p className="font-medium text-gray-900">{scan.patientName}</p>
-                          <p className="text-sm text-gray-500">{scan.patientAge} years • {scan.location || 'Unknown location'}</p>
-                        </div>
-                      </div>
-                      <StatusBadge status={scan.status} />
-                    </div>
-                    <p className="text-xs text-gray-400 mt-1">{formatRelativeTime(scan.scannedAt)}</p>
-                  </div>
-                ))}
+                <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 text-sm text-red-800">
+                  <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+                  Emergency requests ask for the patient's full record. They are flagged as critical in the audit log and reviewed.
+                </div>
+                <div>
+                  <label htmlFor="emergency-reason" className="label">Emergency</label>
+                  <select
+                    id="emergency-reason"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2"
+                    value={emergencyReason}
+                    onChange={(e) => setEmergencyReason(e.target.value as EmergencyReason)}
+                  >
+                    <option value="">Choose...</option>
+                    {reasons.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                  </select>
+                  {errors.emergencyReason && <p className="mt-1 text-sm text-red-600">{errors.emergencyReason}</p>}
+                </div>
               </div>
             )}
+
+            <Textarea
+              label="Clinical reason"
+              placeholder={purpose === 'emergency' ? 'e.g. Unconscious after road accident, need allergies and history' : 'e.g. Chest pain, reviewing previous ECG and echo reports'}
+              value={reason}
+              maxLength={500}
+              rows={3}
+              onChange={(e) => setReason(e.target.value)}
+              error={errors.reason}
+            />
+            <Input
+              label="Location (optional)"
+              placeholder="e.g. City Hospital, ER bay 3"
+              value={location}
+              maxLength={120}
+              onChange={(e) => setLocation(e.target.value)}
+              leftIcon={<MapPin className="w-4 h-4" />}
+            />
           </CardContent>
         </Card>
-      </div>
 
-      <ScanResultModal
-        isOpen={showResultModal}
-        onClose={() => setShowResultModal(false)}
-        result={scanResult}
-        onViewFiles={handleViewFiles}
-      />
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3">
+          <p className="flex items-center gap-1.5 text-sm text-gray-500">
+            <Clock className="w-4 h-4" /> Approved access lasts {purpose === 'emergency' ? '4 hours' : '24 hours'}.
+          </p>
+          <Button type="submit" size="lg" variant={purpose === 'emergency' ? 'danger' : 'primary'} loading={submitting} leftIcon={<Send className="w-4 h-4" />}>
+            Send request to patient
+          </Button>
+        </div>
+      </form>
     </div>
-  )
-}
-
-import { Info, History } from 'lucide-react'
-
-interface ScanResultModalProps {
-  isOpen: boolean
-  onClose: () => void
-  result: {
-    accessRequest: {
-      id: string
-      patientName: string
-      patientAge: number
-      status: string
-      requestedFiles: string[]
-      expiresAt: string
-    }
-    scanEvent: {
-      id: string
-      scannedAt: string
-      location?: string
-    }
-  } | null
-  onViewFiles: () => void
-}
-
-function ScanResultModal({ isOpen, onClose, result, onViewFiles }: ScanResultModalProps) {
-  if (!isOpen || !result) return null
-
-  return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title="Scan Successful"
-      description="Access request created and sent to patient for approval"
-      size="lg"
-    >
-      <div className="space-y-6">
-        <div className="text-center py-4">
-          <div className="w-16 h-16 rounded-full bg-primary-100 flex items-center justify-center mx-auto mb-4">
-            <CheckCircle className="w-8 h-8 text-primary-600" />
-          </div>
-          <h3 className="text-lg font-semibold text-gray-900">Access Request Sent</h3>
-          <p className="text-gray-500 mt-1">Waiting for patient approval via OTP</p>
-        </div>
-
-        <Card className="p-4 bg-gray-50">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">Patient</p>
-              <p className="font-medium text-gray-900">{result.accessRequest.patientName}</p>
-            </div>
-            <div>
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">Age</p>
-              <p className="font-medium text-gray-900">{result.accessRequest.patientAge} years</p>
-            </div>
-            <div>
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">Files Requested</p>
-              <p className="font-medium text-gray-900">
-                {result.accessRequest.requestedFiles.includes('all') ? 'All Files' : `${result.accessRequest.requestedFiles.length} files`}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">Expires</p>
-              <p className="font-medium text-gray-900">{formatDateTime(result.accessRequest.expiresAt)}</p>
-            </div>
-            <div>
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">Scanned At</p>
-              <p className="font-medium text-gray-900">{formatRelativeTime(result.scanEvent.scannedAt)}</p>
-            </div>
-            <div>
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">Location</p>
-              <p className="font-medium text-gray-900">{result.scanEvent.location || 'Not specified'}</p>
-            </div>
-          </div>
-        </Card>
-
-        <div className="p-4 bg-alert-50 border border-alert-100 rounded-xl">
-          <div className="flex items-start gap-3">
-            <AlertCircle className="w-5 h-5 text-alert-600 mt-0.5 flex-shrink-0" />
-            <div>
-              <p className="font-medium text-alert-900">Patient Approval Required</p>
-              <p className="text-sm text-alert-700 mt-1">
-                The patient will receive an OTP on their registered phone/email. Once they approve,
-                you'll be able to view the authorized files. Request expires in 24 hours.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <Progress value={0} max={100} label="Waiting for patient response" animated className="mt-4" />
-
-        <div className="flex gap-3 pt-4 border-t border-gray-100">
-          <Button variant="secondary" className="flex-1" onClick={onClose}>
-            <X className="w-4 h-4 mr-2" />
-            Close
-          </Button>
-          <Button variant="primary" className="flex-1" onClick={onViewFiles} leftIcon={<Eye className="w-4 h-4" />}>
-            View Files (when approved)
-          </Button>
-        </div>
-      </div>
-    </Modal>
   )
 }

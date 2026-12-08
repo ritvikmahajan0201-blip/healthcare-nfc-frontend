@@ -23,7 +23,9 @@ export function ProtectedRoute({ children, allowedRoles }: ProtectedRouteProps) 
   }
 
   if (allowedRoles && user && !allowedRoles.includes(user.role)) {
-    return <Navigate to="/dashboard" replace />
+    // Send each role to its own home; a fixed '/dashboard' loops forever for admins
+    const home = user.role === 'admin' ? '/admin/dashboard' : user.role === 'doctor' ? '/doctor/dashboard' : '/dashboard'
+    return <Navigate to={home} replace />
   }
 
   return <>{children}</>
