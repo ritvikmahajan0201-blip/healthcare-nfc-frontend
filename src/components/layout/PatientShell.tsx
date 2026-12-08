@@ -128,12 +128,12 @@ export function PatientShell() {
 
           <div className="flex-1 flex flex-col xl:flex-row min-w-0">
             <RightPanelContext.Provider value={panelEl}>
-              <main id="main-content" className="flex-1 min-w-0 p-4 sm:p-8">
+              <main id="main-content" className="flex-1 min-w-0 p-4 sm:p-8 lg:p-10">
                 <Outlet />
               </main>
             </RightPanelContext.Provider>
             {/* Right panel slot: hidden when no page fills it */}
-            <aside ref={setPanelEl} className="w-full xl:w-[340px] flex-shrink-0 bg-pat-surface p-6 empty:hidden" aria-label="Summary" />
+            <aside ref={setPanelEl} className="w-full xl:w-[340px] flex-shrink-0 bg-pat-surface p-6 xl:px-9 xl:py-8 empty:hidden" aria-label="Summary" />
           </div>
         </div>
       </div>

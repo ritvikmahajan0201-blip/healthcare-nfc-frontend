@@ -14,3 +14,12 @@ export const rise: Variants = {
 
 /** Slight lift on hover */
 export const lift = { y: -4, transition: { duration: 0.2 } }
+
+/** SVG stroke draw-in to a fraction (0..1). Use with initial="undrawn" animate="drawn". */
+// framer-motion animates SVG pathLength at runtime, but its v11 types reject a numeric pathLength
+// in targets, so the cast is kept to this one helper.
+export const draw = (to = 1, delay = 0, duration = 1): Variants =>
+  ({
+    undrawn: { pathLength: 0 },
+    drawn: { pathLength: to, transition: { duration, delay, ease: 'easeInOut' } },
+  }) as unknown as Variants
