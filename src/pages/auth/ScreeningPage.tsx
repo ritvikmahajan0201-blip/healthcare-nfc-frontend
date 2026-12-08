@@ -36,6 +36,7 @@ function ageFrom(dob: string): number {
 
 export function ScreeningPage() {
   const [step, setStep] = useState<Step>('account')
+  const [approved, setApproved] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   // account
@@ -140,7 +141,8 @@ export function ScreeningPage() {
 
     setSubmitting(true)
     try {
-      await authScreeningApi.submitScreening(form)
+      const res = await authScreeningApi.submitScreening(form)
+      setApproved(res.data?.status === 'approved')
       setPassword('')
       setStep('done')
     } catch (e) {
@@ -160,10 +162,11 @@ export function ScreeningPage() {
       <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
         <Card className="max-w-md w-full p-8 text-center space-y-4">
           <CheckCircle className="mx-auto w-14 h-14 text-green-600" />
-          <h1 className="text-2xl font-display font-bold text-gray-900">Application submitted</h1>
+          <h1 className="text-2xl font-display font-bold text-gray-900">{approved ? 'Account approved' : 'Application submitted'}</h1>
           <p className="text-gray-600">
-            Your email and phone are verified. An administrator will now check your ID document against your selfie.
-            You can sign in once you're approved.
+            {approved
+              ? 'Your account is ready. You can sign in now.'
+              : "Your email and phone are verified. An administrator will now check your ID document against your selfie. You can sign in once you're approved."}
           </p>
           <Link to="/login"><Button className="w-full">Go to sign in</Button></Link>
         </Card>

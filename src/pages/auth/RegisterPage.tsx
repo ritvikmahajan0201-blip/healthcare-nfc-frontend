@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -41,10 +41,11 @@ export function RegisterPage() {
     defaultValues: { terms: false },
   })
 
+  const navigate = useNavigate()
   const onSubmit = async (d: DoctorForm) => {
     setIsLoading(true)
     try {
-      await authApi.register({
+      const res = await authApi.register({
         role: 'doctor',
         name: d.name,
         email: d.email,
@@ -54,7 +55,13 @@ export function RegisterPage() {
         hospital: d.hospital,
         specialization: d.specialization || undefined,
       })
-      setPending(true)
+      if (res.data?.pendingVerification) {
+        setPending(true)
+      } else {
+        // Approved straight away (API running with DEMO_AUTO_APPROVE)
+        toast.success('Account created. You can sign in now.')
+        navigate('/login', { replace: true })
+      }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Registration failed. Please try again.')
     } finally {

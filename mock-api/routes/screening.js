@@ -57,6 +57,8 @@ const maskId = n => n.length <= 4 ? '****' : `${'*'.repeat(n.length - 4)}${n.sli
 
 module.exports = function registerScreeningRoutes(app, ctx) {
   const { users, auditLogs, authenticateToken, requireAdmin, IS_PROD, vault, rateLimit, newNfcCardId, EMAIL_RE, JWT_SECRET } = ctx;
+  // Prototype switch: auto-approve sign-ups; never honoured in production
+  const DEMO_AUTO_APPROVE = process.env.DEMO_AUTO_APPROVE === 'true' && !IS_PROD;
 
   const captchas = new Map();      // id -> { answer, expiresAt }
   const verifications = new Map(); // id -> { channel, target, hash, expiresAt, attempts, verified, used }
@@ -227,6 +229,23 @@ module.exports = function registerScreeningRoutes(app, ctx) {
         screeningRequests.push(request);
         pendingPasswordHashes.set(request.id, await bcrypt.hash(password, 12));
         audit(req, 'SCREENING_SUBMITTED', request.id, { email, riskScore, signals }, riskScore >= 60 ? 'warning' : 'info');
+
+        // Prototype only: DEMO_AUTO_APPROVE=true skips admin review so new patients can sign in at once
+        if (DEMO_AUTO_APPROVE && !users.some(u => u.email === email)) {
+          users.push({
+            id: request.userId, name, email, password: pendingPasswordHashes.get(request.id), phone, role: 'patient',
+            nfcCardId: newNfcCardId(), avatar: null, verifiedIdentity: true,
+            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+          });
+          pendingPasswordHashes.delete(request.id);
+          request.status = 'approved';
+          request.reviewNotes = 'Auto-approved (demo mode)';
+          request.reviewedAt = new Date().toISOString();
+          return res.status(201).json({
+            success: true,
+            data: { screeningId: request.id, status: request.status, message: 'Account approved (demo mode). You can sign in now.' },
+          });
+        }
 
         res.status(201).json({
           success: true,

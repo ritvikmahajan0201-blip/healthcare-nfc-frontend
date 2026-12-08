@@ -10,6 +10,9 @@ const totp = require('./lib/totp');
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 const IS_PROD = process.env.NODE_ENV === 'production';
+// Prototype switch: new patients/doctors are approved at once; never honoured in production
+const DEMO_AUTO_APPROVE = process.env.DEMO_AUTO_APPROVE === 'true' && !IS_PROD;
+if (DEMO_AUTO_APPROVE) console.warn('DEMO_AUTO_APPROVE is on: sign-ups skip admin verification');
 
 // Secrets come from the environment. In development a random per-process secret
 // is generated (tokens are invalidated on restart); production refuses to start without them.
@@ -233,7 +236,7 @@ app.post('/auth/register', async (req, res) => {
       if (users.some(u => u.role === 'doctor' && u.licenseNumber === licenseNumber)) {
         return res.status(409).json({ success: false, error: 'This registration number is already in use' });
       }
-      doctorFields = { licenseNumber, specialization: specialization || null, hospital, status: 'pending_verification' };
+      doctorFields = { licenseNumber, specialization: specialization || null, hospital, status: DEMO_AUTO_APPROVE ? 'active' : 'pending_verification' };
     }
 
     // Check if user exists
