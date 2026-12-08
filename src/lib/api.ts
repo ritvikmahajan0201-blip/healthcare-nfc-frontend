@@ -21,7 +21,6 @@ import type {
 } from '../types'
 
 import { secureStorage, rateLimiter, sanitizeObject } from './secureStorage'
-import { DEMO_MODE, demoResponse } from './demo'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
@@ -182,7 +181,6 @@ async function fetchApiWithRetry<T>(
   retryCount: number = 0,
   asBlob: boolean = false
 ): Promise<T> {
-  if (DEMO_MODE) return demoResponse(endpoint) as T
   const maxRetries = 1 // Only retry once for token refresh
 
   try {
