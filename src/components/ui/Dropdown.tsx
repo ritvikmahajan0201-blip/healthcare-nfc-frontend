@@ -13,7 +13,8 @@ interface DropdownItem {
 }
 
 interface DropdownProps {
-  trigger: React.ReactNode
+  /** Custom element that opens the menu; without it a select-style button is shown */
+  trigger?: React.ReactNode
   items: DropdownItem[]
   onSelect: (value: string, item: DropdownItem) => void
   placeholder?: string
@@ -25,6 +26,7 @@ interface DropdownProps {
 }
 
 export function Dropdown({
+  trigger,
   items,
   onSelect,
   placeholder,
@@ -35,19 +37,42 @@ export function Dropdown({
   align = 'left',
 }: DropdownProps) {
   const [isOpen, setIsOpen] = useState(false)
+  const [pos, setPos] = useState<{ top: number; left?: number; right?: number }>({ top: 0 })
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const wrapperRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
+    if (!isOpen) return
     const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setIsOpen(false)
-      }
+      const t = e.target as Node
+      if (!dropdownRef.current?.contains(t) && !wrapperRef.current?.contains(t)) setIsOpen(false)
     }
-
+    const close = () => setIsOpen(false)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
     document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
+    document.addEventListener('keydown', onKey)
+    // The menu is fixed-positioned under its trigger, so close it rather than let it drift
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [isOpen])
+
+  const toggle = () => {
+    if (disabled) return
+    if (!isOpen && wrapperRef.current) {
+      const r = wrapperRef.current.getBoundingClientRect()
+      setPos(align === 'right'
+        ? { top: r.bottom + 6, right: window.innerWidth - r.right }
+        : { top: r.bottom + 6, left: r.left })
+    }
+    setIsOpen((o) => !o)
+  }
 
   const handleItemClick = (item: DropdownItem) => {
     if (!item.disabled) {
@@ -63,7 +88,7 @@ export function Dropdown({
       ref={buttonRef}
       variant="secondary"
       className={cn('w-full justify-between', className)}
-      onClick={() => !disabled && setIsOpen(!isOpen)}
+      onClick={toggle}
       disabled={disabled}
       aria-haspopup="listbox"
       aria-expanded={isOpen}
@@ -85,10 +110,10 @@ export function Dropdown({
     <div
       ref={dropdownRef}
       className={cn(
-        'absolute z-50 mt-1.5 min-w-[200px] bg-white rounded-lg border border-gray-200 shadow-lg py-1',
-        align === 'right' ? 'right-0' : 'left-0',
+        'fixed z-50 min-w-[200px] max-h-80 overflow-auto bg-white rounded-lg border border-gray-200 shadow-lg py-1',
         menuClassName
       )}
+      style={pos}
       role="listbox"
       aria-label={placeholder || 'Options'}
     >
@@ -118,8 +143,9 @@ export function Dropdown({
   )
 
   return (
-    <div className="relative inline-block" tabIndex={0}>
-      {triggerContent}
+    <div ref={wrapperRef} className="relative inline-block">
+      {/* A custom trigger (e.g. an icon button) replaces the default select-style button */}
+      {trigger ? <div onClick={toggle} aria-haspopup="listbox" aria-expanded={isOpen}>{trigger}</div> : triggerContent}
       {isOpen && createPortal(menuContent, document.body)}
     </div>
   )

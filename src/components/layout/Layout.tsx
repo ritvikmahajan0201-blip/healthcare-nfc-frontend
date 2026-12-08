@@ -11,7 +11,7 @@ export function Layout() {
       <footer className="border-t border-gray-100 bg-white">
         <div className="container-main py-6">
           <p className="text-center text-sm text-gray-500">
-            © 2024 HealthNFC. Secure healthcare data access via NFC technology.
+            © {new Date().getFullYear()} HealthNFC. Secure healthcare data access via NFC technology.
           </p>
         </div>
       </footer>
