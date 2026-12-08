@@ -56,6 +56,7 @@ function App() {
         {/* Security settings: every signed-in role */}
         <Route element={<ProtectedRoute allowedRoles={['patient', 'doctor', 'admin']}><Layout /></ProtectedRoute>}>
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
         </Route>
 
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -70,5 +71,6 @@ function App() {
 import { ScreeningPage } from './pages/auth/ScreeningPage'
 import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage'
 import { SettingsPage } from './pages/Settings'
+import { ProfilePage } from './pages/Profile'
 
 export default App

@@ -1,4 +1,5 @@
 import type {
+  ProfileUpdate,
   AccessLogEntry,
   User,
   MedicalFile,
@@ -239,6 +240,10 @@ export const authApi = {
     ),
 
   getMe: () => fetchApiWithRetry<ApiResponse<User>>('/auth/me'),
+
+  updateProfile: (data: ProfileUpdate) =>
+    // Not run through sanitizeObject (it turns arrays into objects); the server strips markup and validates
+    fetchApiWithRetry<ApiResponse<User>>('/auth/me', { method: 'PATCH', body: JSON.stringify(data) }),
 
   logout: () => fetchApiWithRetry<ApiResponse<void>>('/auth/logout', { method: 'POST' }),
 

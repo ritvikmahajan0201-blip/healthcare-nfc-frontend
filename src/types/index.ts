@@ -12,8 +12,27 @@ export interface User {
   licenseNumber?: string | null
   hospital?: string | null
   specialization?: string | null
+  // patients only: health details they choose to share
+  profile?: PatientHealthProfile
   createdAt: string
   updatedAt: string
+}
+
+export interface PatientHealthProfile {
+  dateOfBirth?: string | null
+  bloodType?: string | null
+  allergies?: string[]
+  medicalConditions?: string[]
+  medications?: string[]
+  emergencyContact?: { name: string; phone: string; relationship: string }
+}
+
+export interface ProfileUpdate {
+  name?: string
+  phone?: string
+  specialization?: string
+  hospital?: string
+  profile?: PatientHealthProfile
 }
 
 export interface PatientProfile extends User {

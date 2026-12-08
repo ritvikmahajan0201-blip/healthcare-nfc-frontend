@@ -15,11 +15,12 @@ import {
   Wifi,
   Mail,
   AlertTriangle,
+  UserRound,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/Button'
 import { Avatar } from '../ui/Avatar'
-import { Dropdown, DropdownItemComponent } from '../ui/Dropdown'
+import { DropdownItemComponent } from '../ui/Dropdown'
 import { Badge } from '../ui/Badge'
 import { useAuthStore } from '../../stores/authStore'
 import { useAccessStore } from '../../stores/accessStore'
@@ -48,7 +49,6 @@ const adminNavigation = [
 ]
 
 export function Header() {
-  const navigate = useNavigate()
   const { user, logout } = useAuthStore()
   const { notifications, unreadCount, markNotificationRead, markAllNotificationsRead } = useAccessStore()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -119,35 +119,19 @@ export function Header() {
 
             <div className="hidden sm:block w-px h-6 bg-gray-200" />
 
-            <Dropdown
-              trigger={
-                <Button variant="ghost" className="gap-2 px-3" aria-label="User menu">
-                  <Avatar
-                    src={user?.avatar}
-                    name={user?.name}
-                    size="sm"
-                    status={user ? 'online' : undefined}
-                  />
-                  <span className="hidden sm:block text-sm font-medium text-gray-700">
-                    {user?.name}
-                  </span>
-                  <ChevronDown className="w-4 h-4 text-gray-400 hidden sm:block" />
-                </Button>
-              }
-              items={[
-                { label: 'Security & settings', value: 'settings', icon: <Shield className="w-4 h-4" /> },
-                { label: 'Logout', value: 'logout', icon: <LogOut className="w-4 h-4" />, danger: true },
-              ]}
-              onSelect={(value) => {
-                if (value === 'logout') {
-                  setShowLogoutConfirm(true)
-                } else if (value === 'settings') {
-                  navigate('/settings')
-                }
-                setUserMenuOpen(false)
-              }}
-              align="right"
-            />
+            {/* The shared Dropdown ignores custom triggers, so the user menu is a plain button + panel */}
+            <Button
+              variant="ghost"
+              className="gap-2 px-3"
+              onClick={() => setUserMenuOpen((o) => !o)}
+              aria-label="User menu"
+              aria-haspopup="menu"
+              aria-expanded={userMenuOpen}
+            >
+              <Avatar src={user?.avatar} name={user?.name} size="sm" status={user ? 'online' : undefined} />
+              <span className="hidden sm:block text-sm font-medium text-gray-700">{user?.name}</span>
+              <ChevronDown className={cn('w-4 h-4 text-gray-400 hidden sm:block transition-transform', userMenuOpen && 'rotate-180')} />
+            </Button>
 
             <Button
               variant="ghost"
@@ -183,6 +167,13 @@ export function Header() {
                   {item.name}
                 </NavLink>
               ))}
+              <div className="border-t border-gray-100 my-2" />
+              <NavLink to="/profile" onClick={() => setMobileMenuOpen(false)} className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-gray-600 hover:bg-gray-50">
+                <UserRound className="w-5 h-5" aria-hidden="true" /> My profile
+              </NavLink>
+              <button type="button" onClick={() => { setMobileMenuOpen(false); setShowLogoutConfirm(true) }} className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-red-600 hover:bg-red-50 text-left">
+                <LogOut className="w-5 h-5" aria-hidden="true" /> Sign out
+              </button>
             </div>
           </div>
         )}
@@ -201,7 +192,7 @@ export function Header() {
         isOpen={userMenuOpen}
         onClose={() => setUserMenuOpen(false)}
         user={user}
-        onLogout={handleLogout}
+        onLogout={() => { setUserMenuOpen(false); setShowLogoutConfirm(true) }}
       />
 
       <ConfirmDialog
@@ -327,6 +318,9 @@ function UserDropdown({ isOpen, onClose, user, onLogout }: UserDropdownProps) {
   if (!isOpen || !user) return null
 
   return (
+    <>
+    {/* Click anywhere else to close */}
+    <div className="fixed inset-0 z-40" onClick={onClose} aria-hidden="true" />
     <div className="fixed top-16 right-4 z-50 w-56 bg-white rounded-xl border border-gray-200 shadow-lg animate-slide-down" role="dialog" aria-label="User menu">
       <div className="p-4 border-b border-gray-100">
         <div className="flex items-center gap-3">
@@ -339,6 +333,10 @@ function UserDropdown({ isOpen, onClose, user, onLogout }: UserDropdownProps) {
         </div>
       </div>
       <div className="py-1">
+        <DropdownItemComponent onClick={() => { onClose(); navigate('/profile') }}>
+          <UserRound className="w-4 h-4" />
+          My profile
+        </DropdownItemComponent>
         <DropdownItemComponent onClick={() => { onClose(); navigate('/settings') }}>
           <Settings className="w-4 h-4" />
           Security &amp; settings
@@ -350,6 +348,7 @@ function UserDropdown({ isOpen, onClose, user, onLogout }: UserDropdownProps) {
         </DropdownItemComponent>
       </div>
     </div>
+    </>
   )
 }
 

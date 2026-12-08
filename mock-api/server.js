@@ -129,6 +129,7 @@ function publicUser(u) {
     nfcCardId: u.nfcCardId ?? null, avatar: u.avatar ?? null, status: u.status || 'active',
     mfaEnabled: !!u.mfaEnabled, createdAt: u.createdAt, updatedAt: u.updatedAt,
     ...(u.role === 'doctor' ? { licenseNumber: u.licenseNumber ?? null, specialization: u.specialization ?? null, hospital: u.hospital ?? null } : {}),
+    ...(u.role === 'patient' ? { profile: u.profile ?? {} } : {}),
   };
 }
 function parsePaging(page, limit) {
@@ -577,6 +578,63 @@ app.get('/auth/me', authenticateToken, (req, res) => {
   }
   const userWithoutPassword = publicUser(user);
   res.json({ success: true, data: userWithoutPassword });
+});
+
+// Update own profile. Email, role, licence number and NFC card are not editable here.
+const BLOOD_TYPES = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+const PHONE_RE = /^\+?[0-9 ()-]{7,20}$/;
+const cleanText = (v, max) => (typeof v === 'string' ? v.replace(/[<>]/g, '').trim().slice(0, max) : '');
+const cleanList = v => (Array.isArray(v) ? v.map(x => cleanText(x, 80)).filter(Boolean).slice(0, 30) : []);
+
+app.patch('/auth/me', authenticateToken, (req, res) => {
+  const user = users.find(u => u.id === req.user.id);
+  if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+  const b = req.body || {};
+
+  if (b.name !== undefined) {
+    const name = cleanText(b.name, 100);
+    if (name.length < 2) return res.status(400).json({ success: false, error: 'Name must be at least 2 characters' });
+    user.name = name;
+  }
+  if (b.phone !== undefined) {
+    const phone = cleanText(b.phone, 20);
+    if (phone && !PHONE_RE.test(phone)) return res.status(400).json({ success: false, error: 'Enter a valid phone number' });
+    user.phone = phone || null;
+  }
+  if (user.role === 'doctor') {
+    if (b.specialization !== undefined) user.specialization = cleanText(b.specialization, 100) || null;
+    if (b.hospital !== undefined) {
+      const hospital = cleanText(b.hospital, 100);
+      if (hospital.length < 2) return res.status(400).json({ success: false, error: 'Enter your hospital or clinic' });
+      user.hospital = hospital;
+    }
+  }
+  if (user.role === 'patient' && b.profile && typeof b.profile === 'object') {
+    const p = b.profile;
+    const next = { ...(user.profile || {}) };
+    if (p.dateOfBirth !== undefined) {
+      const d = cleanText(p.dateOfBirth, 10);
+      if (d && (!/^\d{4}-\d{2}-\d{2}$/.test(d) || isNaN(Date.parse(d)) || Date.parse(d) > Date.now())) {
+        return res.status(400).json({ success: false, error: 'Enter a valid date of birth' });
+      }
+      next.dateOfBirth = d || null;
+    }
+    if (p.bloodType !== undefined) {
+      if (p.bloodType && !BLOOD_TYPES.includes(p.bloodType)) return res.status(400).json({ success: false, error: 'Invalid blood type' });
+      next.bloodType = p.bloodType || null;
+    }
+    for (const k of ['allergies', 'medicalConditions', 'medications']) if (p[k] !== undefined) next[k] = cleanList(p[k]);
+    if (p.emergencyContact !== undefined) {
+      const ec = p.emergencyContact || {};
+      const ecPhone = cleanText(ec.phone, 20);
+      if (ecPhone && !PHONE_RE.test(ecPhone)) return res.status(400).json({ success: false, error: 'Enter a valid emergency contact phone' });
+      next.emergencyContact = { name: cleanText(ec.name, 100), phone: ecPhone, relationship: cleanText(ec.relationship, 50) };
+    }
+    user.profile = next;
+  }
+
+  user.updatedAt = new Date().toISOString();
+  res.json({ success: true, data: publicUser(user) });
 });
 
 // ==================== PASSWORD ====================
