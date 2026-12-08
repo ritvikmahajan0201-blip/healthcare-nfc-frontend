@@ -3,6 +3,7 @@ import React, { ReactNode, useEffect } from 'react'
 import type { User, PatientProfile, DoctorProfile } from '../types'
 import { secureStorage, rateLimiter, clearLegacyStorage } from '../lib/secureStorage'
 import { authApi, refreshSessionOnce } from '../lib/api'
+import { DEMO_MODE, demoUser } from '../lib/demo'
 
 interface AuthState {
   user: User | null
@@ -58,6 +59,10 @@ export const useAuthStore = create<AuthState>()((set) => ({
   initializeAuth: async () => {
     clearLegacyStorage()
     set({ isLoading: true })
+    if (DEMO_MODE) {
+      set({ user: demoUser(), isAuthenticated: true, isLoading: false })
+      return
+    }
     try {
       const { user } = await refreshSessionOnce()
       set({ user, isAuthenticated: true, isLoading: false })
