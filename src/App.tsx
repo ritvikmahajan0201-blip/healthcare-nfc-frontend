@@ -24,6 +24,8 @@ function App() {
     <div className="min-h-screen bg-gray-50">
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        {/* Google sends users back here after sign-in; the login page finishes it */}
+        <Route path="/google-callback" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/screening" element={<ScreeningPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />

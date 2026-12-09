@@ -127,7 +127,7 @@ authenticator code after Google.
   Google is not contacted. The API refuses the stand-in in production.
 - **Real Google:** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) create an
   OAuth client ID of type *Web application*, add `http://localhost:3000` (and your real site) under
-  *Authorized JavaScript origins*, add your Gmail under *Audience → Test users* while the app is in testing, then put it in `.env` as `VITE_GOOGLE_CLIENT_ID=...` and restart `npm start`.
+  *Authorized redirect URIs* (`http://localhost:3000/google-callback`, plus `https://your-site/google-callback` when deployed), add your Gmail under *Audience → Test users* while the app is in testing, then put it in `.env` as `VITE_GOOGLE_CLIENT_ID=...` and restart `npm start`.
 
 If you run the API on its own, give it the same ID as `GOOGLE_CLIENT_ID`.
 

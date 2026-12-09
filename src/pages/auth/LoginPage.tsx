@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -13,6 +13,7 @@ import { useAuthStore } from '../../stores/authStore'
 import { MfaChallenge } from '../../components/auth/MfaChallenge'
 import { MfaSetup } from '../../components/auth/MfaSetup'
 import { SocialSignIn } from '../../components/auth/SocialSignIn'
+import { readGoogleReturn } from '../../lib/social'
 import { safeRedirect } from '../../lib/roles'
 import type { LoginResult, User } from '../../types'
 
@@ -72,6 +73,26 @@ export function LoginPage() {
     else if ('mfaSetupRequired' in result) setStage({ step: 'setup', mfaToken: result.mfaToken })
     else finish(result.user, result.token)
   }, [finish])
+
+  // Back from Google's sign-in page: finish signing in (once, even under React StrictMode)
+  const googleChecked = useRef(false)
+  useEffect(() => {
+    if (googleChecked.current) return
+    googleChecked.current = true
+    const back = readGoogleReturn()
+    if (!back) return
+    if ('error' in back) {
+      if (back.error) toast.error(back.error, { duration: 6000 })
+      return
+    }
+    setValue('role', back.role)
+    setIsLoading(true)
+    authApi
+      .socialLogin({ provider: 'google', role: back.role, remember: back.remember, accessToken: back.accessToken })
+      .then((res) => res.data && handleResult(res.data))
+      .catch((e: Error) => toast.error(e.message || 'Google sign-in failed', { duration: 6000 }))
+      .finally(() => setIsLoading(false))
+  }, [handleResult, setValue])
 
   const onSubmit = async (data: LoginForm) => {
     setIsLoading(true)

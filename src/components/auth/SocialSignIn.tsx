@@ -5,7 +5,7 @@ import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Modal } from '../ui/Modal'
 import { authApi } from '../../lib/api'
-import { GOOGLE_CLIENT_ID, googleSignIn, loadGoogle } from '../../lib/social'
+import { GOOGLE_CLIENT_ID, startGoogleSignIn } from '../../lib/social'
 import type { LoginResult } from '../../types'
 
 interface SocialSignInProps {
@@ -48,7 +48,7 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
     }, () => setMode('off'))
   }, [])
 
-  const send = async (body: { accessToken?: string; demoEmail?: string }) => {
+  const send = async (body: { demoEmail: string }) => {
     setBusy(true)
     try {
       const res = await authApi.socialLogin({ provider: 'google', role, remember, ...body })
@@ -63,19 +63,10 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
     }
   }
 
-  // Load Google's script early so the popup can open straight from the click
-  useEffect(() => {
-    if (mode === 'real') loadGoogle().catch((e: Error) => toast.error(e.message))
-  }, [mode])
-
-  const startGoogle = async () => {
-    try {
-      const accessToken = await googleSignIn()
-      await send({ accessToken })
-    } catch (e) {
-      const msg = (e as Error).message
-      if (msg) toast.error(msg, { duration: 6000 }) // empty message: the user closed the popup
-    }
+  // Real Google: leave for Google's sign-in; the login page finishes when Google sends the user back
+  const startGoogle = () => {
+    setBusy(true)
+    startGoogleSignIn(role, remember)
   }
 
   if (mode === 'off') return null

@@ -1,60 +1,60 @@
-// Google sign-in through Google's popup (OAuth token client). Our own button opens it, so nothing
-// depends on Google's embedded button iframe, which tracking protection in some browsers blocks.
-// The API checks the access token with Google before trusting it.
+// Google sign-in by redirect: the page goes to Google's sign-in and Google sends the user back to
+// /google-callback with an access token. No Google script runs on our pages, so ad blockers and
+// tracking protection cannot break it. The API checks the token with Google before trusting it.
 
 export const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || ''
+export const GOOGLE_CALLBACK_PATH = '/google-callback'
 
-interface TokenResponse { access_token?: string; error?: string; error_description?: string }
-interface TokenClient { requestAccessToken: (o?: { prompt?: string }) => void }
-interface GoogleOAuth2 {
-  initTokenClient: (o: {
-    client_id: string
-    scope: string
-    callback: (r: TokenResponse) => void
-    error_callback?: (e: { type?: string; message?: string }) => void
-  }) => TokenClient
-}
-declare global {
-  interface Window {
-    google?: { accounts: { oauth2: GoogleOAuth2 } }
-  }
+type Role = 'patient' | 'doctor' | 'admin'
+const KEY = 'hnfc_google_oauth'
+
+export const googleRedirectUri = () => `${window.location.origin}${GOOGLE_CALLBACK_PATH}`
+
+/** Leaves the app for Google's account picker; `state` guards against forged returns */
+export function startGoogleSignIn(role: Role, remember: boolean) {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  const state = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  sessionStorage.setItem(KEY, JSON.stringify({ state, role, remember, at: Date.now() }))
+  const q = new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID,
+    redirect_uri: googleRedirectUri(),
+    response_type: 'token',
+    scope: 'openid email profile',
+    state,
+    prompt: 'select_account',
+    include_granted_scopes: 'true',
+  })
+  window.location.assign(`https://accounts.google.com/o/oauth2/v2/auth?${q}`)
 }
 
-let scriptPromise: Promise<void> | null = null
-
-/** Loads Google's script ahead of the click, so the popup opens directly from the user's tap */
-export function loadGoogle(): Promise<void> {
-  if (!scriptPromise) {
-    scriptPromise = new Promise<void>((resolve, reject) => {
-      const el = document.createElement('script')
-      el.src = 'https://accounts.google.com/gsi/client'
-      el.async = true
-      el.onload = () => (window.google?.accounts?.oauth2 ? resolve() : reject(new Error('Google sign-in did not load')))
-      el.onerror = () => {
-        scriptPromise = null
-        reject(new Error('Could not reach Google. Check your connection or turn off blockers for this site.'))
-      }
-      document.head.appendChild(el)
-    })
-  }
-  return scriptPromise
-}
+export type GoogleReturn =
+  | { accessToken: string; role: Role; remember: boolean }
+  | { error: string }
 
 /**
- * Opens Google's account picker. Call loadGoogle() first and call this straight from a click,
- * or the browser blocks the popup.
+ * Reads Google's answer from the URL once (then removes it from the address bar and history).
+ * Returns null when this page load is not a return from Google.
  */
-export function googleSignIn(): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const oauth2 = window.google?.accounts?.oauth2
-    if (!oauth2) return reject(new Error('Google sign-in is still loading. Try again in a moment.'))
-    const client = oauth2.initTokenClient({
-      client_id: GOOGLE_CLIENT_ID,
-      scope: 'openid email profile',
-      callback: (r) => (r.access_token ? resolve(r.access_token) : reject(new Error(r.error_description || r.error || 'Google sign-in failed'))),
-      error_callback: (e) =>
-        reject(new Error(e.type === 'popup_closed' ? '' : e.type === 'popup_failed_to_open' ? 'Allow pop-ups for this site to sign in with Google' : e.message || 'Google sign-in failed')),
-    })
-    client.requestAccessToken({ prompt: 'select_account' })
-  })
+export function readGoogleReturn(): GoogleReturn | null {
+  if (window.location.pathname !== GOOGLE_CALLBACK_PATH) return null
+  const params = new URLSearchParams(window.location.hash.slice(1) || window.location.search.slice(1))
+  window.history.replaceState(null, '', '/login')
+  const saved = sessionStorage.getItem(KEY)
+  sessionStorage.removeItem(KEY)
+  if (!saved) return null
+
+  let s: { state: string; role: Role; remember: boolean; at: number }
+  try {
+    s = JSON.parse(saved)
+  } catch {
+    return { error: 'Google sign-in failed. Please try again.' }
+  }
+  const err = params.get('error')
+  if (err) return { error: err === 'access_denied' ? '' : `Google sign-in failed (${err}). Please try again.` }
+  if (params.get('state') !== s.state || Date.now() - s.at > 10 * 60_000) {
+    return { error: 'Google sign-in expired or did not match. Please try again.' }
+  }
+  const accessToken = params.get('access_token')
+  if (!accessToken) return { error: 'Google did not return a sign-in token. Please try again.' }
+  return { accessToken, role: s.role, remember: s.remember }
 }
