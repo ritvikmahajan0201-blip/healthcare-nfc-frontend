@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FlaskConical } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Modal } from '../ui/Modal'
 import { authApi } from '../../lib/api'
-import { GOOGLE_CLIENT_ID, renderGoogleButton } from '../../lib/social'
+import { GOOGLE_CLIENT_ID, googleSignIn, loadGoogle } from '../../lib/social'
 import type { LoginResult } from '../../types'
 
 interface SocialSignInProps {
@@ -31,13 +31,13 @@ function GoogleIcon() {
 /**
  * "Continue with Google". Real when VITE_GOOGLE_CLIENT_ID is configured, a labelled demo
  * stand-in when the API allows it (development only), and hidden otherwise.
+ * A first Google sign-in on the Patient tab creates the patient account.
  */
 export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignInProps) {
   const [mode, setMode] = useState<Mode>(GOOGLE_CLIENT_ID ? 'real' : 'off')
   const [busy, setBusy] = useState(false)
   const [demoOpen, setDemoOpen] = useState(false)
   const [demoEmail, setDemoEmail] = useState('')
-  const googleRef = useRef<HTMLDivElement>(null)
 
   // Ask the API whether it accepts Google sign-in
   useEffect(() => {
@@ -48,7 +48,7 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
     }, () => setMode('off'))
   }, [])
 
-  const send = async (body: { idToken?: string; demoEmail?: string }) => {
+  const send = async (body: { accessToken?: string; demoEmail?: string }) => {
     setBusy(true)
     try {
       const res = await authApi.socialLogin({ provider: 'google', role, remember, ...body })
@@ -63,15 +63,20 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
     }
   }
 
-  // The real Google button is Google's own, rendered into this box
-  const sendRef = useRef(send)
-  sendRef.current = send
+  // Load Google's script early so the popup can open straight from the click
   useEffect(() => {
-    const el = googleRef.current
-    if (mode !== 'real' || !el) return
-    el.innerHTML = ''
-    renderGoogleButton(el, el.offsetWidth, (token) => sendRef.current({ idToken: token })).catch((e: Error) => toast.error(e.message))
+    if (mode === 'real') loadGoogle().catch((e: Error) => toast.error(e.message))
   }, [mode])
+
+  const startGoogle = async () => {
+    try {
+      const accessToken = await googleSignIn()
+      await send({ accessToken })
+    } catch (e) {
+      const msg = (e as Error).message
+      if (msg) toast.error(msg, { duration: 6000 }) // empty message: the user closed the popup
+    }
+  }
 
   if (mode === 'off') return null
 
@@ -86,13 +91,17 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
         </div>
       </div>
 
-      {mode === 'real' ? (
-        <div ref={googleRef} className="min-h-[44px] flex justify-center" aria-label="Continue with Google" />
-      ) : (
-        <Button type="button" variant="secondary" className="w-full" disabled={disabled || busy} loading={busy} onClick={() => setDemoOpen(true)} leftIcon={<GoogleIcon />}>
-          Google
-        </Button>
-      )}
+      <Button
+        type="button"
+        variant="secondary"
+        className="w-full"
+        disabled={disabled || busy}
+        loading={busy}
+        onClick={() => (mode === 'real' ? startGoogle() : setDemoOpen(true))}
+        leftIcon={<GoogleIcon />}
+      >
+        Continue with Google
+      </Button>
 
       <Modal isOpen={demoOpen} onClose={() => setDemoOpen(false)} title="Demo Google sign-in">
         <form
@@ -105,8 +114,8 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
           <p className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
             <FlaskConical className="w-4 h-4 mt-0.5 flex-shrink-0" />
             <span>
-              This is a stand-in for demos: Google is not contacted. Enter the email of an account you have already
-              created and you are signed in as if Google had confirmed it. Add a client ID to use the real thing.
+              This is a stand-in for demos: Google is not contacted. Enter an email and you are signed in as if Google
+              had confirmed it (a new patient account is created on the Patient tab). Add a client ID to use the real thing.
             </span>
           </p>
           <Input

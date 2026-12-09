@@ -342,71 +342,84 @@ app.post('/auth/login', loginAccountLimiter, async (req, res) => {
 });
 
 // ==================== SOCIAL SIGN-IN (Google) ====================
-// Signs in to an EXISTING account whose email the provider has verified. It never creates accounts:
-// patients still register through identity screening, doctors with a licence, and doctors and admins
-// still need their authenticator code. Real sign-in needs GOOGLE_CLIENT_ID.
-// Without one, development offers a clearly labelled demo stand-in; production never does.
-const SOCIAL = {
-  google: { clientId: process.env.GOOGLE_CLIENT_ID || '', jwks: 'https://www.googleapis.com/oauth2/v3/certs', issuers: ['https://accounts.google.com', 'accounts.google.com'] },
-};
-const jwksCache = new Map(); // url -> { keys, at }
+// Real sign-in needs GOOGLE_CLIENT_ID. The browser gets an access token from Google's popup;
+// the API asks Google which app it was issued to and whose verified email it carries.
+// A first-time Google user on the Patient tab gets a patient account (ALLOW_GOOGLE_SIGNUP, on in
+// development and in `npm start`). Doctors and admins must already exist and still need their
+// authenticator code. Without a client ID, development offers a labelled demo stand-in.
+const SOCIAL = { google: { clientId: process.env.GOOGLE_CLIENT_ID || '' } };
+const GOOGLE_SIGNUP = process.env.ALLOW_GOOGLE_SIGNUP ? process.env.ALLOW_GOOGLE_SIGNUP === 'true' : !IS_PROD;
 
-async function providerKey(url, kid) {
-  let cached = jwksCache.get(url);
-  if (!cached || Date.now() - cached.at > 3600e3 || !cached.keys.some(k => k.kid === kid)) {
-    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
-    if (!r.ok) throw new Error('Could not reach the sign-in provider');
-    cached = { keys: (await r.json()).keys || [], at: Date.now() };
-    jwksCache.set(url, cached);
-  }
-  const jwk = cached.keys.find(k => k.kid === kid);
-  if (!jwk) throw new Error('Unknown signing key');
-  return crypto.createPublicKey({ key: jwk, format: 'jwk' });
-}
-
-async function verifyProviderToken(provider, idToken) {
-  const cfg = SOCIAL[provider];
-  const header = jwt.decode(idToken, { complete: true })?.header;
-  if (!header || header.alg !== 'RS256' || !header.kid) throw new Error('Malformed token');
-  const key = await providerKey(cfg.jwks, header.kid);
-  const claims = jwt.verify(idToken, key, { algorithms: ['RS256'], audience: cfg.clientId, issuer: cfg.issuers });
-  const emailVerified = claims.email_verified === true || claims.email_verified === 'true';
-  if (typeof claims.email !== 'string' || !emailVerified) throw new Error('Email not verified by provider');
-  return claims.email.trim().toLowerCase();
+async function verifyGoogleAccessToken(accessToken) {
+  const clientId = SOCIAL.google.clientId;
+  const t = AbortSignal.timeout(5000);
+  const infoRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`, { signal: t });
+  const info = await infoRes.json().catch(() => ({}));
+  if (!infoRes.ok) throw new Error(info.error_description || 'Token rejected by Google');
+  // The token must have been issued to THIS app, otherwise any site's Google token could sign in here
+  if (info.aud !== clientId && info.azp !== clientId) throw new Error('Token was issued to a different app');
+  const meRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(5000) });
+  const me = await meRes.json().catch(() => ({}));
+  if (!meRes.ok || typeof me.email !== 'string') throw new Error('Could not read the Google profile');
+  if (me.email_verified !== true && me.email_verified !== 'true') throw new Error('Google email is not verified');
+  return { email: me.email.trim().toLowerCase(), name: typeof me.name === 'string' ? me.name.trim().slice(0, 100) : '', picture: typeof me.picture === 'string' ? me.picture : null };
 }
 
 app.get('/auth/social/config', (req, res) => {
-  const out = {};
-  for (const [name, cfg] of Object.entries(SOCIAL)) out[name] = { enabled: !!cfg.clientId, demo: !cfg.clientId && !IS_PROD };
-  res.json({ success: true, data: out });
+  const g = SOCIAL.google;
+  res.json({ success: true, data: { google: { enabled: !!g.clientId, demo: !g.clientId && !IS_PROD, signup: GOOGLE_SIGNUP } } });
 });
 
 app.post('/auth/social', authLimiter, async (req, res) => {
   try {
-    const { provider, idToken, demoEmail, role, remember } = req.body || {};
+    const { provider, accessToken, demoEmail, role, remember } = req.body || {};
     const cfg = SOCIAL[provider];
     if (!cfg) return res.status(400).json({ success: false, error: 'Unknown sign-in provider' });
     if (!['patient', 'doctor', 'admin'].includes(role)) return res.status(400).json({ success: false, error: 'Invalid role' });
 
-    let email;
+    let profile;
     if (cfg.clientId) {
-      if (typeof idToken !== 'string' || idToken.length > 8192) return res.status(400).json({ success: false, error: 'Missing sign-in token' });
+      if (typeof accessToken !== 'string' || !accessToken || accessToken.length > 4096) return res.status(400).json({ success: false, error: 'Missing sign-in token' });
       try {
-        email = await verifyProviderToken(provider, idToken);
+        profile = await verifyGoogleAccessToken(accessToken);
       } catch (e) {
-        if (!IS_PROD) console.warn(`[dev] ${provider} token rejected: ${e.message}`);
-        return res.status(401).json({ success: false, error: 'Sign-in could not be verified. Try again.' });
+        if (!IS_PROD) console.warn(`[dev] Google token rejected: ${e.message}`);
+        return res.status(401).json({ success: false, error: 'Google sign-in could not be verified. Try again.' });
       }
     } else if (!IS_PROD && typeof demoEmail === 'string') {
-      email = demoEmail.trim().toLowerCase();
+      const email = demoEmail.trim().toLowerCase();
       if (!EMAIL_RE.test(email) || email.length > 254) return res.status(400).json({ success: false, error: 'Enter a valid email' });
+      profile = { email, name: '', picture: null };
     } else {
-      return res.status(503).json({ success: false, error: `Google sign-in is not set up on this server` });
+      return res.status(503).json({ success: false, error: 'Google sign-in is not set up on this server' });
     }
 
-    const user = users.find(u => u.email === email);
-    if (!user || user.role !== role) {
-      return res.status(404).json({ success: false, code: 'NO_ACCOUNT', error: `No ${role} account uses ${email}. Create your account first, then you can sign in with Google.` });
+    let user = users.find(u => u.email === profile.email);
+    if (user && user.role !== role) {
+      const tab = user.role === 'doctor' ? 'Doctor' : user.role === 'admin' ? 'Admin' : 'Patient';
+      return res.status(409).json({ success: false, error: `${profile.email} is registered as a ${user.role}. Choose the ${tab} tab and try again.` });
+    }
+    if (!user) {
+      if (role !== 'patient' || !GOOGLE_SIGNUP) {
+        return res.status(404).json({
+          success: false, code: 'NO_ACCOUNT',
+          error: role === 'doctor'
+            ? 'Doctors need a medical registration number. Create a doctor account first, then sign in with Google.'
+            : `No ${role} account uses ${profile.email}.`,
+        });
+      }
+      // First Google sign-in on the Patient tab: create the patient account from the Google profile
+      const now = new Date().toISOString();
+      user = {
+        id: `usr_${crypto.randomUUID()}`,
+        name: profile.name || profile.email.split('@')[0],
+        email: profile.email,
+        password: await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10), // unusable: Google-only until reset
+        phone: null, role: 'patient', nfcCardId: newNfcCardId(), avatar: profile.picture,
+        verifiedIdentity: false, authProvider: 'google', createdAt: now, updatedAt: now,
+      };
+      users.push(user);
+      mfaAudit(req, user, 'SOCIAL_SIGNUP', 'info', { provider, demo: !cfg.clientId });
     }
     if (user.status === 'pending_verification') {
       return res.status(403).json({ success: false, error: 'Your account is waiting for an administrator to verify your medical licence.' });

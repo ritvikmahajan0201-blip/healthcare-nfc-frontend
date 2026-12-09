@@ -117,15 +117,17 @@ The mock API keeps data in memory, so accounts disappear when it stops.
 
 ### Google sign-in
 
-These sign in to an account that already exists with the same email. They never create accounts,
-so patients still verify their ID and doctors still need their authenticator code.
+On the **Patient** tab, "Continue with Google" works without signing up: the first time, a patient
+account is created from the Google name and verified email (switch off with `ALLOW_GOOGLE_SIGNUP=false`).
+Doctors and admins must already have an account with the same email, and still enter their
+authenticator code after Google.
 
 - **Without setup (development):** the buttons open a clearly labelled demo stand-in. You type the
-  email of an account you created and are signed in as if Google had confirmed it.
+  email and are signed in as if Google had confirmed it.
   Google is not contacted. The API refuses the stand-in in production.
 - **Real Google:** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) create an
   OAuth client ID of type *Web application*, add `http://localhost:3000` (and your real site) under
-  *Authorized JavaScript origins*, then put it in `.env` as `VITE_GOOGLE_CLIENT_ID=...` and restart `npm start`.
+  *Authorized JavaScript origins*, add your Gmail under *Audience → Test users* while the app is in testing, then put it in `.env` as `VITE_GOOGLE_CLIENT_ID=...` and restart `npm start`.
 
 If you run the API on its own, give it the same ID as `GOOGLE_CLIENT_ID`.
 

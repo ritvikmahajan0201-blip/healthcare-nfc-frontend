@@ -280,10 +280,10 @@ export const authApi = {
 
   /** Which social providers this server accepts: real (client ID configured) or the dev-only demo stand-in */
   socialConfig: () =>
-    fetchApiWithRetry<ApiResponse<Record<SocialProvider, { enabled: boolean; demo: boolean }>>>('/auth/social/config', {}, false),
+    fetchApiWithRetry<ApiResponse<Record<SocialProvider, { enabled: boolean; demo: boolean; signup: boolean }>>>('/auth/social/config', {}, false),
 
-  /** Sign in to an existing account with a Google ID token, or (development only) a demo email */
-  socialLogin: (body: { provider: SocialProvider; role: LoginRole; remember: boolean; idToken?: string; demoEmail?: string }) =>
+  /** Sign in to an existing account with a Google access token (a first sign-in on the Patient tab creates the account), or (development only) a demo email */
+  socialLogin: (body: { provider: SocialProvider; role: LoginRole; remember: boolean; accessToken?: string; demoEmail?: string }) =>
     fetchApiWithRetry<ApiResponse<LoginResult>>('/auth/social', { method: 'POST', body: JSON.stringify(body) }, false),
 
   mfaVerify: (mfaToken: string, code: string) =>
