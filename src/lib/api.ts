@@ -29,7 +29,10 @@ import { secureStorage, rateLimiter, sanitizeObject } from './secureStorage'
 // Without a .env file (a fresh clone), development talks to the bundled mock API
 export type SocialProvider = 'google'
 
-const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:3001' : '/api')
+// In development the API runs on the same host the page was opened from (localhost or this computer's Wi-Fi address)
+const API_BASE =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? `${window.location.protocol}//${window.location.hostname}:${import.meta.env.VITE_API_PORT || '3001'}` : '/api')
 
 class ApiError extends Error {
   constructor(

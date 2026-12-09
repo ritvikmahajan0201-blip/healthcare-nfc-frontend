@@ -38,9 +38,11 @@ if (lanHost) {
   const appPort = env.APP_PORT || '3003'
   const apiPort = env.PORT || '3001'
   env.APP_PORT = appPort
-  env.VITE_API_URL = `http://${lanHost}:${apiPort}`
-  env.CORS_ORIGINS = [env.CORS_ORIGINS || 'http://localhost:3000', `http://${lanHost}:${appPort}`].join(',')
-  console.log(`LAN mode: open http://${lanHost}:${appPort} on any device on this network`)
+  // Empty overrides the .env value: the app then calls the API on the host it was opened from
+  env.VITE_API_URL = ''
+  env.VITE_API_PORT = apiPort
+  env.CORS_ORIGINS = [env.CORS_ORIGINS || 'http://localhost:3000', `http://localhost:${appPort}`, `http://${lanHost}:${appPort}`].join(',')
+  console.log(`LAN mode: open http://localhost:${appPort} here, or http://${lanHost}:${appPort} on any device on this network`)
 }
 
 const procs = [

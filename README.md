@@ -138,7 +138,7 @@ If you run the API on its own, give it the same ID as `GOOGLE_CLIENT_ID`.
 npm run start:lan
 ```
 
-This serves the app on your computer's network address on port 3003 (it prints the link, e.g. `http://192.168.1.20:3003`) and the API on port 3001. Set `LAN_HOST` or `APP_PORT` to choose another address or port. Allow Node.js through the firewall when Windows asks. Over plain `http` on a network address, browsers block the camera (selfie step) and Web NFC, and Google sign-in only works on `localhost`, so use email and password there. Only use this on a network you trust.
+This serves the app on port 3003, both at `http://localhost:3003` and at your computer's network address (it prints the link, e.g. `http://192.168.1.20:3003`) and the API on port 3001. Set `LAN_HOST` or `APP_PORT` to choose another address or port. Allow Node.js through the firewall when Windows asks. Over plain `http` on a network address, browsers block the camera (selfie step) and Web NFC, and Google sign-in only works on `localhost`, so use email and password there. Only use this on a network you trust.
 
 ### Run the two parts separately
 

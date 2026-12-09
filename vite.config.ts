@@ -5,6 +5,7 @@ import path from 'path'
 // Content Security Policy, built from the configured API origin
 // Set by `npm run start:lan` to serve the app to other devices on the network
 const LAN_HOST = process.env.LAN_HOST || ''
+const API_PORT = process.env.VITE_API_PORT || '3001'
 
 function buildCsp(apiUrl: string | undefined, isDev: boolean): string {
   let apiOrigin = ''
@@ -13,7 +14,7 @@ function buildCsp(apiUrl: string | undefined, isDev: boolean): string {
   } catch {
     apiOrigin = ''
   }
-  const connect = ["'self'", apiOrigin, isDev ? 'ws://localhost:*' : '', isDev && LAN_HOST ? `ws://${LAN_HOST}:*` : ''].filter(Boolean).join(' ')
+  const connect = ["'self'", apiOrigin, isDev ? 'ws://localhost:*' : '', ...(isDev && LAN_HOST ? [`ws://${LAN_HOST}:*`, `http://localhost:${API_PORT}`, `http://${LAN_HOST}:${API_PORT}`] : [])].filter(Boolean).join(' ')
   return [
     "default-src 'self'",
     // Dev needs inline for the React refresh preamble; production bundle is external files only
@@ -60,8 +61,8 @@ export default defineConfig(({ command, mode }) => {
     port: Number(process.env.APP_PORT) || 3000,
     strictPort: !!LAN_HOST,
     open: true,
-    // Only this computer can open the app, unless LAN mode names the network address to serve on
-    host: LAN_HOST || 'localhost',
+    // Only this computer can open the app, unless LAN mode serves it on localhost and the network address
+    host: LAN_HOST ? '0.0.0.0' : 'localhost',
     headers: devHeaders,
     // Proxy API requests to backend
     proxy: {
@@ -74,7 +75,7 @@ export default defineConfig(({ command, mode }) => {
     // HMR configuration
     hmr: {
       protocol: 'ws',
-      host: LAN_HOST || 'localhost',
+      ...(LAN_HOST ? {} : { host: 'localhost' }), // LAN mode: reconnect to whichever host the page came from
     },
   },
   // Same headers for `vite preview` (production-like). Real deployments must set these at the host/CDN.
