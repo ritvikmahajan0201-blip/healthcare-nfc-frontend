@@ -99,7 +99,7 @@ export function ScreeningPage() {
       if (ve) e.idNumber = ve
       if (!idFile) e.idFile = 'Upload a photo or PDF of your ID'
     }
-    if (s === 'selfie' && !selfie) e.selfie = 'Take or upload a selfie'
+    if (s === 'selfie' && !selfie) e.selfie = 'Take a selfie with your camera'
     if (s === 'review') {
       if (!captchaAnswer.trim()) e.captcha = 'Answer the question'
       if (!consent) e.consent = 'Please confirm'

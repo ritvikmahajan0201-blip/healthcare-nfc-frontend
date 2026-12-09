@@ -4,12 +4,25 @@
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+// Reads .env (if present) so the Google/Apple client IDs are set in one place for app and API
+const dotenv = {}
+const envFile = path.join(root, '.env')
+if (existsSync(envFile)) {
+  for (const line of readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/)
+    if (m) dotenv[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2')
+  }
+}
+
 const env = {
   DEMO_AUTO_APPROVE: 'true',
   ADMIN_EMAIL: 'admin@demo.local',
   ADMIN_PASSWORD: 'DemoAdmin#2026',
+  GOOGLE_CLIENT_ID: dotenv.VITE_GOOGLE_CLIENT_ID || '',
+  APPLE_CLIENT_ID: dotenv.VITE_APPLE_CLIENT_ID || '',
   ...process.env,
 }
 

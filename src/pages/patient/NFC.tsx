@@ -2,40 +2,35 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import toast from 'react-hot-toast'
 import {
-  Wifi, Lock, Unlock, RefreshCw, QrCode, Copy, Eye, EyeOff, Nfc, ShieldCheck, FileText, Info,
+  Lock, Unlock, RefreshCw, QrCode, Copy, Eye, EyeOff, Nfc, ShieldCheck, Info, Smartphone,
 } from 'lucide-react'
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/Card'
+import { Card } from '../../components/ui/Card'
 import { Button } from '../../components/ui/Button'
 import { Badge } from '../../components/ui/Badge'
 import { Modal, ConfirmDialog } from '../../components/ui/Modal'
 import { VirtualCard } from '../../components/medical/VirtualCard'
-import { UploadReportForm } from '../../components/medical/UploadReportForm'
 import { patientApi } from '../../lib/api'
 import { isWebNfcSupported, writeCardToTag } from '../../lib/nfc'
-import { copyToClipboard, formatDateTime, formatFileSize } from '../../lib/utils'
-import { useBodyParts } from '../../hooks/useBodyParts'
-import type { MedicalFile, NFCCardInfo } from '../../types'
+import { copyToClipboard, formatDateTime } from '../../lib/utils'
+import type { NFCCardInfo } from '../../types'
 
 export function PatientNFC() {
   const [card, setCard] = useState<NFCCardInfo | null>(null)
-  const [tapUploads, setTapUploads] = useState<MedicalFile[]>([])
   const [isLoading, setIsLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [revealId, setRevealId] = useState(false)
-  const [uploadOpen, setUploadOpen] = useState(false)
+  const [presentOpen, setPresentOpen] = useState(false)
   const [qrOpen, setQrOpen] = useState(false)
   const [qrUrl, setQrUrl] = useState<string | null>(null)
   const [confirmRegenerate, setConfirmRegenerate] = useState(false)
   const [writing, setWriting] = useState(false)
   const writeAbort = useRef<AbortController | null>(null)
-  const { nameOf } = useBodyParts()
   const nfcSupported = isWebNfcSupported()
 
   const load = useCallback(async () => {
     try {
-      const [cardRes, filesRes] = await Promise.all([patientApi.getNFCInfo(), patientApi.getFiles()])
+      const cardRes = await patientApi.getNFCInfo()
       if (cardRes.data) setCard(cardRes.data)
-      if (filesRes.data) setTapUploads(filesRes.data.data.filter((f) => f.source === 'nfc_tap').slice(0, 5))
     } catch {
       toast.error('Failed to load your card')
     } finally {
@@ -50,9 +45,17 @@ export function PatientNFC() {
 
   // QR is generated locally; the card ID is never sent to a third-party service
   useEffect(() => {
-    if (!qrOpen || !card) return
-    QRCode.toDataURL(card.nfcCardId, { margin: 1, width: 240 }).then(setQrUrl, () => setQrUrl(null))
-  }, [qrOpen, card])
+    if (!(qrOpen || presentOpen) || !card) return
+    QRCode.toDataURL(card.nfcCardId, { margin: 1, width: 280 }).then(setQrUrl, () => setQrUrl(null))
+  }, [qrOpen, presentOpen, card])
+
+  // While the card is being shown to a doctor, keep the phone screen on (where supported)
+  useEffect(() => {
+    if (!presentOpen || !('wakeLock' in navigator)) return
+    let lock: WakeLockSentinel | null = null
+    navigator.wakeLock.request('screen').then((l) => { lock = l }, () => {})
+    return () => { lock?.release().catch(() => {}) }
+  }, [presentOpen])
 
   const setActive = async (active: boolean) => {
     setBusy(true)
@@ -111,7 +114,7 @@ export function PatientNFC() {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-display font-bold text-gray-900">My NFC Card</h1>
-          <p className="text-gray-600 mt-1">Tap your card to add reports. Doctors scan it to ask for access, and nothing is shared until you approve.</p>
+          <p className="text-gray-600 mt-1">The digital copy of your wristband. If the band is lost, tap this card to show it to a doctor from your phone. Nothing is shared until you approve.</p>
         </div>
         <Button variant="secondary" leftIcon={<QrCode className="w-4 h-4" />} onClick={() => setQrOpen(true)} disabled={!card.isActive}>
           Show QR code
@@ -126,10 +129,10 @@ export function PatientNFC() {
               holderName={card.holderName}
               isActive={card.isActive}
               revealId={revealId}
-              onTap={() => setUploadOpen(true)}
+              onTap={() => setPresentOpen(true)}
             />
             <p className="text-sm text-gray-500 text-center">
-              {card.isActive ? 'Tap the card to upload a medical report to your secure record.' : 'Activate your card to use it.'}
+              {card.isActive ? 'Lost your wristband? Tap the card to show it to a doctor instead.' : 'Activate your card to use it.'}
             </p>
 
             <div className="w-full flex flex-wrap justify-center gap-2">
@@ -203,46 +206,20 @@ export function PatientNFC() {
         </div>
       </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Added by card tap</CardTitle>
-          <CardDescription>Your most recent reports uploaded by tapping the card</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {tapUploads.length === 0 ? (
-            <div className="text-center py-8">
-              <Wifi className="mx-auto w-10 h-10 text-gray-300 mb-3" />
-              <p className="text-gray-500">Nothing yet. Tap your card above to add a report.</p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-gray-100">
-              {tapUploads.map((f) => (
-                <li key={f.id} className="flex items-center gap-3 py-3">
-                  <FileText className="w-5 h-5 text-gray-400 flex-shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-gray-900 truncate">{f.name}</p>
-                    <p className="text-xs text-gray-500">{formatFileSize(f.size)} • {formatDateTime(f.uploadedAt)}</p>
-                  </div>
-                  <div className="hidden sm:flex flex-wrap gap-1 justify-end">
-                    {(f.bodyParts ?? []).map((b) => <Badge key={b} variant="medical" size="sm">{nameOf(b)}</Badge>)}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-
-      <Modal isOpen={uploadOpen} onClose={() => setUploadOpen(false)} title="Card tapped: upload a report" size="lg">
-        <UploadReportForm
-          source="nfc_tap"
-          onCancel={() => setUploadOpen(false)}
-          onUploaded={(f) => {
-            setUploadOpen(false)
-            setTapUploads((prev) => [f, ...prev].slice(0, 5))
-            setCard((c) => (c ? { ...c, lastTappedAt: f.uploadedAt } : c))
-          }}
-        />
+      <Modal isOpen={presentOpen} onClose={() => setPresentOpen(false)} title="Show this to your doctor" description="Works in place of your wristband" size="lg">
+        <div className="flex flex-col items-center gap-4 text-center">
+          {qrUrl ? <img src={qrUrl} alt="QR code of your card ID" width={280} height={280} className="rounded-xl border border-gray-200" /> : <div className="w-[280px] h-[280px] bg-gray-100 rounded-xl animate-pulse" />}
+          <div>
+            <p className="text-sm text-gray-500">Card ID</p>
+            <p className="font-mono text-xl font-semibold tracking-wider text-gray-900 break-all">{card.nfcCardId}</p>
+            <p className="text-sm text-gray-500 mt-1">{card.holderName}</p>
+          </div>
+          <p className="flex items-start gap-2 text-sm text-gray-600 text-left bg-gray-50 rounded-xl p-3">
+            <Smartphone className="w-4 h-4 mt-0.5 flex-shrink-0 text-medical-600" />
+            The doctor scans this code or enters the card ID. You then get a request to approve, and they see only what you approve.
+          </p>
+          <Button variant="secondary" onClick={() => setPresentOpen(false)}>Done</Button>
+        </div>
       </Modal>
 
       <Modal isOpen={qrOpen} onClose={() => setQrOpen(false)} title="Card QR code" description="For doctors without an NFC reader">

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Wifi, Upload } from 'lucide-react'
+import { Wifi, Smartphone } from 'lucide-react'
 import { cn } from '../../lib/utils'
 
 interface VirtualCardProps {
@@ -11,7 +11,7 @@ interface VirtualCardProps {
   revealId?: boolean
 }
 
-/** On-screen NFC card. Tapping it (click, touch or Enter) starts an upload to the patient's record. */
+/** On-screen NFC card. It stands in for the physical wristband: tapping it (click, touch or Enter) shows it to a doctor. */
 export function VirtualCard({ cardId, holderName, isActive, onTap, revealId = false }: VirtualCardProps) {
   const [tapping, setTapping] = useState(false)
   // e.g. NFC-AB12-••••-EF56: enough to recognise, not enough to copy from a glance at the screen
@@ -34,7 +34,7 @@ export function VirtualCard({ cardId, holderName, isActive, onTap, revealId = fa
       type="button"
       onClick={tap}
       disabled={!isActive}
-      aria-label={isActive ? 'Tap your card to upload a medical report' : 'Card is deactivated'}
+      aria-label={isActive ? 'Tap your card to show it to a doctor' : 'Card is deactivated'}
       className={cn(
         'relative w-full max-w-sm aspect-[1.586/1] rounded-2xl p-5 text-left text-white overflow-hidden shadow-medical-lg',
         'transition-transform duration-300 focus:outline-none focus-visible:ring-4 focus-visible:ring-medical-300',
@@ -58,7 +58,7 @@ export function VirtualCard({ cardId, holderName, isActive, onTap, revealId = fa
           <p className="font-medium truncate max-w-[12rem]">{holderName}</p>
         </div>
         <span className="flex items-center gap-1 text-xs bg-white/20 rounded-full px-2.5 py-1">
-          {isActive ? (<><Upload className="w-3 h-3" /> Tap to upload</>) : 'Deactivated'}
+          {isActive ? (<><Smartphone className="w-3 h-3" /> Tap to show</>) : 'Deactivated'}
         </span>
       </div>
     </button>

@@ -24,6 +24,8 @@ import type {
 import { secureStorage, rateLimiter, sanitizeObject } from './secureStorage'
 
 // Without a .env file (a fresh clone), development talks to the bundled mock API
+export type SocialProvider = 'google' | 'apple'
+
 const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:3001' : '/api')
 
 class ApiError extends Error {
@@ -275,6 +277,14 @@ export const authApi = {
       { method: 'POST', body: JSON.stringify(mfaToken ? { mfaToken, code } : { code }) },
       !mfaToken
     ),
+
+  /** Which social providers this server accepts: real (client ID configured) or the dev-only demo stand-in */
+  socialConfig: () =>
+    fetchApiWithRetry<ApiResponse<Record<SocialProvider, { enabled: boolean; demo: boolean }>>>('/auth/social/config', {}, false),
+
+  /** Sign in to an existing account with a Google/Apple ID token, or (development only) a demo email */
+  socialLogin: (body: { provider: SocialProvider; role: LoginRole; remember: boolean; idToken?: string; demoEmail?: string }) =>
+    fetchApiWithRetry<ApiResponse<LoginResult>>('/auth/social', { method: 'POST', body: JSON.stringify(body) }, false),
 
   mfaVerify: (mfaToken: string, code: string) =>
     fetchApiWithRetry<ApiResponse<{ user: User; token: string }>>(

@@ -341,6 +341,93 @@ app.post('/auth/login', loginAccountLimiter, async (req, res) => {
   }
 });
 
+// ==================== SOCIAL SIGN-IN (Google / Apple) ====================
+// Signs in to an EXISTING account whose email the provider has verified. It never creates accounts:
+// patients still register through identity screening, doctors with a licence, and doctors and admins
+// still need their authenticator code. Real sign-in needs GOOGLE_CLIENT_ID / APPLE_CLIENT_ID.
+// Without one, development offers a clearly labelled demo stand-in; production never does.
+const SOCIAL = {
+  google: { clientId: process.env.GOOGLE_CLIENT_ID || '', jwks: 'https://www.googleapis.com/oauth2/v3/certs', issuers: ['https://accounts.google.com', 'accounts.google.com'] },
+  apple: { clientId: process.env.APPLE_CLIENT_ID || '', jwks: 'https://appleid.apple.com/auth/keys', issuers: ['https://appleid.apple.com'] },
+};
+const jwksCache = new Map(); // url -> { keys, at }
+
+async function providerKey(url, kid) {
+  let cached = jwksCache.get(url);
+  if (!cached || Date.now() - cached.at > 3600e3 || !cached.keys.some(k => k.kid === kid)) {
+    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error('Could not reach the sign-in provider');
+    cached = { keys: (await r.json()).keys || [], at: Date.now() };
+    jwksCache.set(url, cached);
+  }
+  const jwk = cached.keys.find(k => k.kid === kid);
+  if (!jwk) throw new Error('Unknown signing key');
+  return crypto.createPublicKey({ key: jwk, format: 'jwk' });
+}
+
+async function verifyProviderToken(provider, idToken) {
+  const cfg = SOCIAL[provider];
+  const header = jwt.decode(idToken, { complete: true })?.header;
+  if (!header || header.alg !== 'RS256' || !header.kid) throw new Error('Malformed token');
+  const key = await providerKey(cfg.jwks, header.kid);
+  const claims = jwt.verify(idToken, key, { algorithms: ['RS256'], audience: cfg.clientId, issuer: cfg.issuers });
+  const emailVerified = claims.email_verified === true || claims.email_verified === 'true';
+  if (typeof claims.email !== 'string' || !emailVerified) throw new Error('Email not verified by provider');
+  return claims.email.trim().toLowerCase();
+}
+
+app.get('/auth/social/config', (req, res) => {
+  const out = {};
+  for (const [name, cfg] of Object.entries(SOCIAL)) out[name] = { enabled: !!cfg.clientId, demo: !cfg.clientId && !IS_PROD };
+  res.json({ success: true, data: out });
+});
+
+app.post('/auth/social', authLimiter, async (req, res) => {
+  try {
+    const { provider, idToken, demoEmail, role, remember } = req.body || {};
+    const cfg = SOCIAL[provider];
+    if (!cfg) return res.status(400).json({ success: false, error: 'Unknown sign-in provider' });
+    if (!['patient', 'doctor', 'admin'].includes(role)) return res.status(400).json({ success: false, error: 'Invalid role' });
+
+    let email;
+    if (cfg.clientId) {
+      if (typeof idToken !== 'string' || idToken.length > 8192) return res.status(400).json({ success: false, error: 'Missing sign-in token' });
+      try {
+        email = await verifyProviderToken(provider, idToken);
+      } catch (e) {
+        if (!IS_PROD) console.warn(`[dev] ${provider} token rejected: ${e.message}`);
+        return res.status(401).json({ success: false, error: 'Sign-in could not be verified. Try again.' });
+      }
+    } else if (!IS_PROD && typeof demoEmail === 'string') {
+      email = demoEmail.trim().toLowerCase();
+      if (!EMAIL_RE.test(email) || email.length > 254) return res.status(400).json({ success: false, error: 'Enter a valid email' });
+    } else {
+      return res.status(503).json({ success: false, error: `${provider === 'google' ? 'Google' : 'Apple'} sign-in is not set up on this server` });
+    }
+
+    const user = users.find(u => u.email === email);
+    if (!user || user.role !== role) {
+      return res.status(404).json({ success: false, code: 'NO_ACCOUNT', error: `No ${role} account uses ${email}. Create your account first, then you can sign in with ${provider === 'google' ? 'Google' : 'Apple'}.` });
+    }
+    if (user.status === 'pending_verification') {
+      return res.status(403).json({ success: false, error: 'Your account is waiting for an administrator to verify your medical licence.' });
+    }
+    if (!isActive(user)) return res.status(403).json({ success: false, error: 'Account suspended. Contact support.' });
+
+    mfaAudit(req, user, 'SOCIAL_LOGIN', 'info', { provider, demo: !cfg.clientId });
+    const persistent = remember === true;
+    // Same second-factor rules as password sign-in
+    if (MFA_REQUIRED_ROLES.has(user.role) || user.mfaEnabled) {
+      const mfaToken = issueMfaToken(user, persistent);
+      return res.json({ success: true, data: user.mfaEnabled ? { mfaRequired: true, mfaToken } : { mfaSetupRequired: true, mfaToken } });
+    }
+    completeLogin(res, user, persistent, 'Login successful');
+  } catch (error) {
+    console.error('Social login error:', error);
+    res.status(500).json({ success: false, error: 'Login failed' });
+  }
+});
+
 // ==================== MULTI-FACTOR AUTHENTICATION (TOTP) ====================
 const MFA_REQUIRED_ROLES = new Set(['doctor', 'admin']);
 const MFA_ISSUER = process.env.MFA_ISSUER || 'HealthNFC';

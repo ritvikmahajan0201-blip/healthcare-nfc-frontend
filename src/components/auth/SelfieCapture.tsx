@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Camera, RotateCcw, Upload } from 'lucide-react'
+import { Camera, RotateCcw } from 'lucide-react'
 import { Button } from '../ui/Button'
 
 interface SelfieCaptureProps {
@@ -8,15 +8,13 @@ interface SelfieCaptureProps {
   error?: string
 }
 
-/** Live camera capture (front camera) with a file-upload fallback. Output is a JPEG File. */
+/** Live camera capture (front camera) Output is a JPEG File. */
 export function SelfieCapture({ value, onChange, error }: SelfieCaptureProps) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
-  const fileRef = useRef<HTMLInputElement>(null)
   const [cameraOn, setCameraOn] = useState(false)
   const [cameraError, setCameraError] = useState<string | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
-  const [uploadError, setUploadError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!value) {
@@ -49,7 +47,7 @@ export function SelfieCapture({ value, onChange, error }: SelfieCaptureProps) {
         }
       })
     } catch {
-      setCameraError('Camera not available. Allow camera access, or upload a photo instead.')
+      setCameraError('Camera not available. Allow camera access in your browser settings and try again.')
     }
   }
 
@@ -92,30 +90,10 @@ export function SelfieCapture({ value, onChange, error }: SelfieCaptureProps) {
             <Button type="button" onClick={start} leftIcon={value ? <RotateCcw className="w-4 h-4" /> : <Camera className="w-4 h-4" />}>
               {value ? 'Retake' : 'Open camera'}
             </Button>
-            <Button type="button" variant="secondary" onClick={() => fileRef.current?.click()} leftIcon={<Upload className="w-4 h-4" />}>
-              Upload photo
-            </Button>
           </>
         )}
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/jpeg,image/png"
-          capture="user"
-          className="sr-only"
-          aria-label="Upload selfie"
-          onChange={(e) => {
-            const f = e.target.files?.[0]
-            // Same limits the server applies, so a bad photo is caught here and not at the final step
-            if (f && !/^image\/(jpeg|png)$/.test(f.type)) setUploadError('Use a JPEG or PNG photo')
-            else if (f && f.size < 10 * 1024) setUploadError('This photo is too small to verify. Use a clearer, larger photo.')
-            else if (f && f.size > 10 * 1024 * 1024) setUploadError('Photo is larger than 10 MB')
-            else if (f) { setUploadError(null); onChange(f) }
-            e.target.value = ''
-          }}
-        />
       </div>
-      {(uploadError || cameraError || error) && <p className="text-sm text-red-600 text-center">{uploadError || cameraError || error}</p>}
+      {(cameraError || error) && <p className="text-sm text-red-600 text-center">{cameraError || error}</p>}
     </div>
   )
 }
