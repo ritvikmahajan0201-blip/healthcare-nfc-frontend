@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react'
 import toast from 'react-hot-toast'
-import { Upload, FileText, X } from 'lucide-react'
+import { Upload, FileText, X, Activity } from 'lucide-react'
+import { format } from 'date-fns'
 import { Button } from '../ui/Button'
 import { Input, Textarea } from '../ui/Input'
 import { BodyPartPicker } from './BodyPartPicker'
 import { patientApi } from '../../lib/api'
 import { formatFileSize } from '../../lib/utils'
-import type { MedicalFile } from '../../types'
+import { VITAL_INFO } from '../../lib/vitals'
+import type { ExtractedVital, MedicalFile } from '../../types'
 
 const CATEGORIES = [
   { value: 'lab_results', label: 'Lab results' },
@@ -38,6 +40,10 @@ export function UploadReportForm({ source = 'upload', onUploaded, onCancel }: Up
   const [description, setDescription] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [uploading, setUploading] = useState(false)
+  // After upload: readings found in the report, waiting for the patient to check them
+  const [review, setReview] = useState<{ file: MedicalFile; rows: (ExtractedVital & { keep: boolean })[] } | null>(null)
+  const [reportDate, setReportDate] = useState(() => format(new Date(), 'yyyy-MM-dd'))
+  const [saving, setSaving] = useState(false)
 
   const pick = (f: File | undefined) => {
     if (!f) return
@@ -74,14 +80,108 @@ export function UploadReportForm({ source = 'upload', onUploaded, onCancel }: Up
     try {
       const res = await patientApi.uploadFile(form)
       if (res.data) {
+        const { analysis, ...uploaded } = res.data
         toast.success('Report uploaded and encrypted')
-        onUploaded(res.data)
+        if (analysis?.vitals.length) {
+          setReview({ file: uploaded, rows: analysis.vitals.map((v) => ({ ...v, keep: true })) })
+          return
+        }
+        if (uploaded.type === 'pdf' && analysis && !analysis.readable) {
+          toast('No text could be read from this PDF (it may be a scan), so your vitals were not updated.', { icon: 'ℹ️' })
+        } else if (uploaded.type === 'pdf') {
+          toast('No vitals were found in this report.', { icon: 'ℹ️' })
+        }
+        onUploaded(uploaded)
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Upload failed')
     } finally {
       setUploading(false)
     }
+  }
+
+  const saveVitals = async () => {
+    if (!review) return
+    const picked = review.rows.filter((r) => r.keep)
+    setSaving(true)
+    try {
+      await patientApi.saveVitals(
+        review.file.id,
+        reportDate,
+        picked.map(({ type, value, value2, unit }) => ({ type, value, value2, unit }))
+      )
+      toast.success(picked.length ? 'Your vitals were updated' : 'No readings saved')
+      onUploaded(review.file)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save the readings')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const setRow = (i: number, patch: Partial<ExtractedVital & { keep: boolean }>) =>
+    setReview((r) => r && { ...r, rows: r.rows.map((row, j) => (j === i ? { ...row, ...patch } : row)) })
+
+  if (review) {
+    const numberInput = (i: number, key: 'value' | 'value2', label: string) => (
+      <input
+        type="number"
+        inputMode="decimal"
+        step={VITAL_INFO[review.rows[i].type].step}
+        aria-label={label}
+        value={Number.isFinite(review.rows[i][key]) ? review.rows[i][key] : ''}
+        disabled={!review.rows[i].keep}
+        onChange={(e) => setRow(i, { [key]: e.target.value === '' ? Number.NaN : Number(e.target.value) })}
+        className="w-20 rounded-lg border border-gray-300 px-2 py-1.5 text-right disabled:bg-gray-50 disabled:text-gray-400"
+      />
+    )
+    return (
+      <div className="space-y-5">
+        <div className="flex items-start gap-3 rounded-lg bg-medical-50 p-3 text-sm text-gray-700">
+          <Activity className="w-5 h-5 text-medical-600 flex-shrink-0 mt-0.5" />
+          <p>
+            We found these readings in <strong>{review.file.name}</strong>. Check them against the report, fix any that are wrong and untick
+            any you do not want on your dashboard. Your doctors see them only for reports you share.
+          </p>
+        </div>
+
+        <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200">
+          {review.rows.map((row, i) => {
+            const info = VITAL_INFO[row.type]
+            return (
+              <li key={row.type} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                <label className="flex flex-1 min-w-[150px] items-center gap-2 text-sm font-medium text-gray-900">
+                  <input type="checkbox" checked={row.keep} onChange={(e) => setRow(i, { keep: e.target.checked })} className="h-4 w-4 rounded border-gray-300" />
+                  {info.label}
+                </label>
+                <span className="flex items-center gap-1 text-sm text-gray-500">
+                  {numberInput(i, 'value', row.type === 'bloodPressure' ? 'Systolic' : info.label)}
+                  {row.type === 'bloodPressure' && <>/{numberInput(i, 'value2', 'Diastolic')}</>}
+                  <span className="w-12">{info.unit}</span>
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+
+        <div>
+          <label htmlFor="report-date" className="label">Date of the report</label>
+          <input
+            id="report-date"
+            type="date"
+            value={reportDate}
+            max={format(new Date(), 'yyyy-MM-dd')}
+            onChange={(e) => setReportDate(e.target.value)}
+            className="rounded-lg border border-gray-300 px-3 py-2"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={() => onUploaded(review.file)} disabled={saving}>Skip</Button>
+          <Button type="button" onClick={saveVitals} loading={saving} disabled={!reportDate}>Save to my vitals</Button>
+        </div>
+      </div>
+    )
   }
 
   return (

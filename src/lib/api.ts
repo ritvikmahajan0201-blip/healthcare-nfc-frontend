@@ -19,6 +19,9 @@ import type {
   MfaSetup,
   MfaStatus,
   ScopedReport,
+  ReportAnalysis,
+  VitalReading,
+  ExtractedVital,
 } from '../types'
 
 import { secureStorage, rateLimiter, sanitizeObject } from './secureStorage'
@@ -335,7 +338,17 @@ export const patientApi = {
 
   /** Multipart: file, bodyParts (comma-separated ids), category, name?, description?, source? */
   uploadFile: (formData: FormData) =>
-    fetchApiWithRetry<ApiResponse<MedicalFile>>('/patient/files', { method: 'POST', body: formData }),
+    fetchApiWithRetry<ApiResponse<MedicalFile & { analysis?: ReportAnalysis }>>('/patient/files', { method: 'POST', body: formData }),
+
+  /** Readings the patient confirmed from their reports, oldest first */
+  getVitals: () => fetchApiWithRetry<ApiResponse<VitalReading[]>>('/patient/vitals'),
+
+  /** Save the checked readings for one report; replaces what was saved for it before */
+  saveVitals: (fileId: string, measuredAt: string, readings: ExtractedVital[]) =>
+    fetchApiWithRetry<ApiResponse<VitalReading[]>>('/patient/vitals', {
+      method: 'POST',
+      body: JSON.stringify({ fileId, measuredAt, readings }),
+    }),
 
   deleteFile: (fileId: string) =>
     fetchApiWithRetry<ApiResponse<void>>(`/patient/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' }),
@@ -404,6 +417,10 @@ export const doctorApi = {
   /** Files grouped by body part: approved parts for diagnostic, full body for emergency */
   getReport: (requestId: string) =>
     fetchApiWithRetry<ApiResponse<ScopedReport>>(`/doctor/access-requests/${encodeURIComponent(requestId)}/report`),
+
+  /** Vitals from the reports this consent covers */
+  getVitals: (requestId: string) =>
+    fetchApiWithRetry<ApiResponse<VitalReading[]>>(`/doctor/access-requests/${encodeURIComponent(requestId)}/vitals`),
 
   revokeAccess: (requestId: string) =>
     fetchApiWithRetry<ApiResponse<AccessRequest>>(

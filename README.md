@@ -7,11 +7,12 @@ A modern, secure frontend for healthcare NFC card system. Patients can upload me
 ### Patient Portal
 - **Dashboard** - Overview of files, access requests, and NFC card status
 - **File Management** - Upload, organize, and manage medical documents (PDF, images, documents)
+- **Vitals from reports** - When a PDF report is uploaded, blood pressure, heart rate, SpO2, temperature, blood sugar, cholesterol, haemoglobin, weight and height are read from its text. The patient checks and corrects the values before they are saved, and they then appear on both dashboards. Scanned or image reports are not read (there is no OCR).
 - **Access Requests** - Approve/reject doctor access requests with OTP verification
 - **NFC Card** - Manage NFC wristband, view QR code, and security settings
 
 ### Doctor Portal
-- **Dashboard** - Statistics, recent requests, and quick actions
+- **Dashboard** - The current patient's vitals from the reports they shared with you, recent requests, and quick actions
 - **NFC Scanner** - Scan patient NFC cards manually or via camera
 - **Access Requests** - Manage outgoing access requests and view approved files
 - **Scan History** - Complete audit trail of all NFC scans
@@ -168,7 +169,9 @@ The frontend expects a backend API with the following endpoints:
 - `PATCH /patient/profile` - Update profile
 - `GET /patient/files` - List files
 - `POST /patient/files` - Upload file
-- `DELETE /patient/files/:id` - Delete file
+- `DELETE /patient/files/:id` - Delete file (and the vitals read from it)
+- `GET /patient/vitals` - Saved vitals readings
+- `POST /patient/vitals` - Save the checked readings for one report
 - `GET /patient/access-requests` - Get access requests
 - `POST /patient/access-requests/:id/respond` - Respond to request
 - `POST /patient/access-requests/:id/send-otp` - Send OTP
@@ -183,6 +186,7 @@ The frontend expects a backend API with the following endpoints:
 - `POST /doctor/access-requests` - Create access request
 - `GET /doctor/access-requests` - List access requests
 - `GET /doctor/access-requests/:id/files` - Get approved files
+- `GET /doctor/access-requests/:id/vitals` - Vitals from the reports this consent covers
 - `POST /doctor/access-requests/:id/revoke` - Revoke access
 - `POST /doctor/nfc/scan` - Scan NFC card
 - `GET /doctor/nfc/history` - Get scan history

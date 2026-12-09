@@ -28,7 +28,8 @@ const BAR_W = 6
 const y = (bpm: number) => BOTTOM - ((bpm - Y_MIN) / (Y_MAX - Y_MIN)) * (BOTTOM - TOP)
 
 export function HeartRateCard({ data }: { data: PatientVitals['heartRate'] }) {
-  const [range, setRange] = useState<HeartRange>('day')
+  // Open on the shortest period that has readings
+  const [range, setRange] = useState<HeartRange>(() => tabs.find((t) => data[t.id].columns.length > 0)?.id ?? 'day')
   const [hover, setHover] = useState<number | null>(null)
   const gradId = useId().replace(/:/g, '') // colons break url(#...) references
   const { columns, axis } = data[range]
@@ -106,9 +107,15 @@ export function HeartRateCard({ data }: { data: PatientVitals['heartRate'] }) {
             </text>
           ))}
 
+          {columns.length === 0 && (
+            <text x={(plotL + plotR) / 2} y={(TOP + BOTTOM) / 2} textAnchor="middle" className="fill-doc-muted" fontSize="13">No heart-rate readings in this period</text>
+          )}
+
           {/* Average */}
+          {columns.length > 0 && <>
           <text x={(plotL + plotR) / 2} y={TOP + 26} textAnchor="middle" className="fill-white" fontSize="17" fontWeight="700">{avg}</text>
           <text x={(plotL + plotR) / 2} y={TOP + 38} textAnchor="middle" className="fill-doc-muted" fontSize="8">avg bpm</text>
+          </>}
 
           {/* Bars (+ detached dots); key on range so they regrow when the tab changes */}
           <g key={range}>
@@ -164,7 +171,7 @@ export function HeartRateCard({ data }: { data: PatientVitals['heartRate'] }) {
             role="tooltip"
           >
             <p className="text-[10px] text-doc-muted whitespace-nowrap">{hovered.label}</p>
-            <p className="text-xs font-semibold text-white whitespace-nowrap">{hovered.lo}–{hovered.hi} bpm</p>
+            <p className="text-xs font-semibold text-white whitespace-nowrap">{hovered.lo === hovered.hi ? hovered.lo : `${hovered.lo}–${hovered.hi}`} bpm</p>
           </div>
         )}
       </div>

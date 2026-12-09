@@ -5,14 +5,15 @@ import toast from 'react-hot-toast'
 import { Wifi } from 'lucide-react'
 import { doctorApi } from '../../lib/api'
 import { formatRelativeTime } from '../../lib/utils'
-import { getPatientVitals, type BodyMetric } from '../../lib/mockVitals'
+import type { BodyMetric } from '../../lib/mockVitals'
+import { vitalsFromReadings } from '../../lib/vitals'
 import { stagger } from '../../components/doctor/dashboard/motion'
 import { StatTile, VitalCard } from '../../components/doctor/dashboard/VitalCard'
 import { HeartRateCard } from '../../components/doctor/dashboard/HeartRateCard'
 import { BodyModel } from '../../components/doctor/dashboard/BodyModel'
 import { ReportsDialog } from '../../components/doctor/dashboard/ReportsDialog'
 import { PatientRecords } from '../../components/doctor/dashboard/PatientRecords'
-import type { AccessRequest, NFCScanEvent } from '../../types'
+import type { AccessRequest, NFCScanEvent, VitalReading } from '../../types'
 
 /** The patient on screen: whoever was scanned last, else the latest request */
 function selectPatient(requests: AccessRequest[], scans: NFCScanEvent[]) {
@@ -44,8 +45,28 @@ export function DoctorDashboard() {
   }, [])
 
   const patient = useMemo(() => selectPatient(requests, scans), [requests, scans])
-  const vitals = getPatientVitals(patient?.id ?? null)
-  const approvedForPatient = requests.filter((r) => r.status === 'approved' && (!patient?.id || r.patientId === patient.id))
+  const approvedForPatient = useMemo(
+    () => requests.filter((r) => r.status === 'approved' && (!patient?.id || r.patientId === patient.id)),
+    [requests, patient?.id]
+  )
+
+  // Readings from every report the patient's current consents cover
+  const [readings, setReadings] = useState<VitalReading[]>([])
+  const grantKey = approvedForPatient.map((r) => r.id).join(',')
+  useEffect(() => {
+    const ids = grantKey ? grantKey.split(',') : []
+    if (ids.length === 0) { setReadings([]); return }
+    let live = true
+    Promise.allSettled(ids.map((id) => doctorApi.getVitals(id))).then((results) => {
+      if (!live) return
+      const byId = new Map<string, VitalReading>()
+      for (const r of results) if (r.status === 'fulfilled') for (const v of r.value.data ?? []) byId.set(v.id, v)
+      setReadings([...byId.values()].sort((a, b) => a.measuredAt.localeCompare(b.measuredAt)))
+    })
+    return () => { live = false }
+  }, [grantKey])
+  const vitals = useMemo(() => vitalsFromReadings(readings), [readings])
+  const reportCount = new Set(readings.map((r) => r.fileId)).size
 
   return (
     <motion.div variants={stagger} initial="hidden" animate="show" className="space-y-6">
@@ -64,7 +85,12 @@ export function DoctorDashboard() {
         )}
         {vitals.isMock && (
           <span className="rounded-full border border-doc-warn/40 bg-doc-warn/10 px-2 py-0.5 text-[10px] font-medium text-doc-warn">
-            Sample vitals: not from a device yet
+            {approvedForPatient.length ? 'Sample vitals: no readings in the reports you can see yet' : 'Sample vitals: patient has not given access'}
+          </span>
+        )}
+        {!vitals.isMock && (
+          <span className="rounded-full border border-doc-accent/40 bg-doc-accent/10 px-2 py-0.5 text-[10px] font-medium text-doc-accent">
+            Vitals from {reportCount} patient report{reportCount === 1 ? '' : 's'}
           </span>
         )}
       </div>
@@ -85,7 +111,7 @@ export function DoctorDashboard() {
             <StatTile value={vitals.bloodType} label="Blood Type" />
           </motion.div>
 
-          <HeartRateCard data={vitals.heartRate} />
+          <HeartRateCard key={readings.length} data={vitals.heartRate} />
         </div>
 
         {/* Body model column (~40%) */}

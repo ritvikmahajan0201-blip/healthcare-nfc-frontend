@@ -156,6 +156,27 @@ async function mfaLogin(email, password, role, secretHolder) {
   const report = await call('GET', `/doctor/access-requests/${emId}/report`, { token: D });
   check('full-body report includes all files', report.data.data?.totalFiles === 2 && report.data.data.sections.length === 11);
 
+  // ---------- vitals read from reports ----------
+  const makePdf = require(path.join(API_DIR, 'test', 'makePdf.js'));
+  check('report without text yields no vitals', heart.data.data.analysis?.vitals?.length === 0);
+  check('image report is not read', knee.data.data.analysis?.readable === false);
+  const lab = await uploadFile(P, makePdf(['Blood Pressure: 128/84 mmHg', 'Pulse Rate 76 bpm', 'Fasting Blood Sugar 5.8 mmol/L', 'Temperature 98.6 F']), 'lab.pdf', 'blood');
+  const found = lab.data.data?.analysis?.vitals || [];
+  const get = t => found.find(v => v.type === t);
+  check('PDF report: vitals found', found.length === 4 && get('bloodPressure')?.value === 128 && get('bloodPressure')?.value2 === 84 && get('heartRate')?.value === 76);
+  check('PDF report: units converted', get('bloodSugar')?.value === 104 && get('temperature')?.value === 37);
+  check('vitals not saved before the patient confirms', (await call('GET', '/patient/vitals', { token: P })).data.data?.length === 0);
+  const labId = lab.data.data.id;
+  check('out-of-range reading rejected', (await call('POST', '/patient/vitals', { token: P, body: { fileId: labId, readings: [{ type: 'heartRate', value: 900 }] } })).status === 400);
+  check('future report date rejected', (await call('POST', '/patient/vitals', { token: P, body: { fileId: labId, measuredAt: '2999-01-01', readings: [] } })).status === 400);
+  check('cannot save vitals to another report owner', (await call('POST', '/patient/vitals', { token: D, body: { fileId: labId, readings: [] } })).status === 403);
+  const saved = await call('POST', '/patient/vitals', { token: P, body: { fileId: labId, measuredAt: '2026-01-15', readings: [get('bloodPressure'), { type: 'heartRate', value: 80 }] } });
+  check('patient saves checked and edited readings', saved.status === 200 && saved.data.data?.length === 2 && saved.data.data.some(r => r.type === 'heartRate' && r.value === 80));
+  check('emergency doctor sees vitals', (await call('GET', `/doctor/access-requests/${emId}/vitals`, { token: D })).data.data?.length === 2);
+  check('heart-only doctor does not see vitals from a blood report', (await call('GET', `/doctor/access-requests/${reqId}/vitals`, { token: D })).data.data?.length === 0);
+  await call('DELETE', `/patient/files/${labId}`, { token: P });
+  check('deleting the report removes its vitals', (await call('GET', '/patient/vitals', { token: P })).data.data?.length === 0);
+
   // ---------- revocation / card control ----------
   await call('POST', `/patient/access-requests/${reqId}/revoke`, { token: P });
   check('revoked consent blocks doctor immediately', (await call('GET', `/doctor/access-requests/${reqId}/files`, { token: D })).status === 403);

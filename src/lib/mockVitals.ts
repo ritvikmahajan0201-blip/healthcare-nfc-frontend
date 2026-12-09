@@ -1,5 +1,5 @@
-// ⚠️ MOCK DATA. The API has no vitals endpoint yet, so the doctor dashboard shows these sample values.
-// Replace getPatientVitals() with a real API call later; keep the PatientVitals shape.
+// Sample vitals, shown only until a patient has confirmed readings from an uploaded report.
+// Real readings are turned into this same shape by vitalsFromReadings() in ./vitals.
 
 export type HeartRange = 'day' | 'week' | 'month' | 'year'
 
@@ -26,9 +26,9 @@ export interface BodyMetric {
 
 export interface PatientVitals {
   isMock: boolean
-  ageYears: number
-  heightCm: number
-  weightKg: number
+  ageYears: number | string
+  heightCm: number | string
+  weightKg: number | string
   bloodType: string
   temperature: { value: string; change: string }
   bloodSugar: { value: string; unit: string; change: string }
@@ -89,7 +89,3 @@ export const MOCK_VITALS: PatientVitals = {
   ],
 }
 
-/** Vitals for a patient. Mocked for now: every patient gets the same sample values. */
-export function getPatientVitals(_patientId: string | null): PatientVitals {
-  return MOCK_VITALS
-}

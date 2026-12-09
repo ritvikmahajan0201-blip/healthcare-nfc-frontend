@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const multer = require('multer');
 const { sniff, sendFile, MAX_BYTES } = require('../lib/vault');
+const { readReport, validReading, VITALS } = require('../lib/reportReader');
 
 const BODY_PARTS = [
   { id: 'heart', name: 'Heart', category: 'cardiovascular', icon: 'heart', description: 'Cardiac system including chambers, valves, vessels' },
@@ -47,6 +48,7 @@ module.exports = function registerClinicalRoutes(app, ctx) {
   const files = [];          // metadata; contents live encrypted in the vault
   const accessRequests = [];
   const scanEvents = [];
+  const vitalReadings = [];  // readings the patient confirmed from their reports
   const consentOtps = new Map(); // requestId -> { hash, expiresAt, attempts }
 
   const upload = multer({
@@ -159,16 +161,76 @@ module.exports = function registerClinicalRoutes(app, ctx) {
       if (u) u.nfcLastTappedAt = record.uploadedAt;
     }
     audit(req, 'FILE_UPLOADED', 'medical_file', record.id, { category, bodyParts, source, size: record.size });
-    res.status(201).json({ success: true, data: publicFile(record), message: 'File uploaded and encrypted' });
+    // Suggested readings only: nothing is saved until the patient confirms them
+    const { readable, vitals } = readReport(req.file.buffer, kind);
+    res.status(201).json({
+      success: true,
+      data: { ...publicFile(record), analysis: { readable, vitals } },
+      message: 'File uploaded and encrypted',
+    });
   });
 
   app.delete('/patient/files/:id', authenticateToken, requireRole('patient'), (req, res) => {
     const i = files.findIndex(f => f.id === req.params.id && f.patientId === req.user.id);
     if (i === -1) return res.status(404).json({ success: false, error: 'File not found' });
     vault.remove(files[i].blobId);
+    for (let j = vitalReadings.length - 1; j >= 0; j--) if (vitalReadings[j].fileId === files[i].id) vitalReadings.splice(j, 1);
     audit(req, 'FILE_DELETED', 'medical_file', files[i].id);
     files.splice(i, 1);
     res.json({ success: true, message: 'File deleted' });
+  });
+
+  // ---------- vitals read from reports ----------
+  const publicReading = r => {
+    const f = files.find(x => x.id === r.fileId);
+    return {
+      id: r.id, type: r.type, value: r.value, value2: r.value2, unit: r.unit,
+      measuredAt: r.measuredAt, fileId: r.fileId, fileName: f ? f.name : null,
+    };
+  };
+  const byDate = (a, b) => a.measuredAt.localeCompare(b.measuredAt) || a.createdAt.localeCompare(b.createdAt);
+
+  app.get('/patient/vitals', authenticateToken, requireRole('patient'), (req, res) => {
+    const list = vitalReadings.filter(r => r.patientId === req.user.id).sort(byDate).map(publicReading);
+    res.json({ success: true, data: list });
+  });
+
+  // Save the readings the patient checked for one report (replaces earlier ones from that report)
+  app.post('/patient/vitals', authenticateToken, requireRole('patient'), (req, res) => {
+    const { fileId, measuredAt, readings } = req.body || {};
+    const file = files.find(f => f.id === fileId && f.patientId === req.user.id);
+    if (!file) return res.status(404).json({ success: false, error: 'Report not found' });
+    if (!Array.isArray(readings) || readings.length > Object.keys(VITALS).length) {
+      return res.status(400).json({ success: false, error: 'Invalid readings' });
+    }
+    const day = typeof measuredAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(measuredAt) ? measuredAt : file.uploadedAt.slice(0, 10);
+    const when = new Date(`${day}T12:00:00.000Z`);
+    if (Number.isNaN(when.getTime()) || when.getTime() > Date.now() + 36 * 3600e3 || when.getFullYear() < 1900) {
+      return res.status(400).json({ success: false, error: 'Report date must be a real date, not in the future' });
+    }
+    const clean = [];
+    const seen = new Set();
+    for (const r of readings) {
+      const ok = r && typeof r === 'object' ? validReading(r.type, r.value, r.value2) : null;
+      if (!ok) {
+        const spec = VITALS[r && r.type];
+        return res.status(400).json({
+          success: false,
+          error: spec ? `${spec.label} is outside the range a report could show (${spec.min}–${spec.max} ${spec.unit})` : 'Unknown reading type',
+        });
+      }
+      if (seen.has(ok.type)) return res.status(400).json({ success: false, error: 'Each reading can appear once per report' });
+      seen.add(ok.type);
+      clean.push(ok);
+    }
+    for (let j = vitalReadings.length - 1; j >= 0; j--) if (vitalReadings[j].fileId === file.id) vitalReadings.splice(j, 1);
+    const now = new Date().toISOString();
+    for (const r of clean) {
+      vitalReadings.push({ id: `vital_${crypto.randomUUID()}`, patientId: req.user.id, fileId: file.id, ...r, measuredAt: when.toISOString(), createdAt: now });
+    }
+    audit(req, 'VITALS_SAVED', 'medical_file', file.id, { types: clean.map(r => r.type) });
+    const list = vitalReadings.filter(r => r.patientId === req.user.id).sort(byDate).map(publicReading);
+    res.json({ success: true, data: list, message: clean.length ? 'Vitals updated' : 'No readings saved' });
   });
 
   // ---------- patient: virtual NFC card ----------
@@ -365,6 +427,16 @@ module.exports = function registerClinicalRoutes(app, ctx) {
     res.json({ success: true, data: list });
   });
 
+  // Readings from the reports this consent covers
+  app.get('/doctor/access-requests/:id/vitals', authenticateToken, requireRole('doctor'), (req, res) => {
+    const grant = activeGrantFor(req.user.id, req.params.id);
+    if (!grant) return res.status(403).json({ success: false, error: 'No active patient consent for this request' });
+    const allowed = new Set(files.filter(f => f.patientId === grant.patientId && inScope(grant, f)).map(f => f.id));
+    const list = vitalReadings.filter(r => r.patientId === grant.patientId && allowed.has(r.fileId)).sort(byDate).map(publicReading);
+    audit(req, 'VITALS_VIEWED', 'access_request', grant.id, { count: list.length, patientId: grant.patientId });
+    res.json({ success: true, data: list });
+  });
+
   // Report grouped by body part: scoped for diagnostic, full body for emergency
   app.get('/doctor/access-requests/:id/report', authenticateToken, requireRole('doctor'), (req, res) => {
     const grant = activeGrantFor(req.user.id, req.params.id);
@@ -407,6 +479,7 @@ module.exports = function registerClinicalRoutes(app, ctx) {
     FULL_BODY_REPORT_VIEWED: 'Viewed your full-body report',
     FILES_LISTED: 'Viewed your file list',
     FILE_DOWNLOADED: 'Downloaded a file',
+    VITALS_VIEWED: 'Viewed your vitals',
   };
   app.get('/patient/access-log', authenticateToken, requireRole('patient'), (req, res) => {
     const data = auditLogs

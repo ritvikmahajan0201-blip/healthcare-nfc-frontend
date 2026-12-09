@@ -472,3 +472,37 @@ export interface AccessLogEntry {
   fileName: string | null
   critical: boolean
 }
+
+// Vital signs read from a patient's uploaded reports
+export type VitalType =
+  | 'bloodPressure'
+  | 'heartRate'
+  | 'spo2'
+  | 'temperature'
+  | 'bloodSugar'
+  | 'cholesterol'
+  | 'hemoglobin'
+  | 'weight'
+  | 'height'
+
+/** A value the server found in a report, not yet saved */
+export interface ExtractedVital {
+  type: VitalType
+  value: number
+  /** diastolic, for blood pressure */
+  value2?: number
+  unit: string
+}
+
+export interface VitalReading extends ExtractedVital {
+  id: string
+  measuredAt: string
+  fileId: string
+  fileName: string | null
+}
+
+export interface ReportAnalysis {
+  /** false for images and scanned PDFs with no text */
+  readable: boolean
+  vitals: ExtractedVital[]
+}

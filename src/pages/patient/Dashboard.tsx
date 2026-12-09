@@ -13,11 +13,12 @@ import { PatientRightPanel } from '../../components/layout/PatientShell'
 import { stagger } from '../../components/doctor/dashboard/motion'
 import { ActivityCards } from '../../components/patient/dashboard/ActivityCards'
 import { ActivityChart } from '../../components/patient/dashboard/ActivityChart'
+import { VitalsCard } from '../../components/patient/dashboard/VitalsCard'
 import { NfcCardGauge } from '../../components/patient/dashboard/NfcCardGauge'
 import { AppointmentCard } from '../../components/patient/dashboard/AppointmentCard'
 import { ExercisesCard } from '../../components/patient/dashboard/ExercisesCard'
 import { ProfilePanel, type PanelMessage } from '../../components/patient/dashboard/ProfilePanel'
-import type { AccessRequest, NFCCardInfo, User } from '../../types'
+import type { AccessRequest, NFCCardInfo, User, VitalReading } from '../../types'
 
 const isPending = (r: AccessRequest) => r.status === 'pending' || r.status === 'otp_sent'
 
@@ -48,14 +49,18 @@ export function PatientDashboard() {
   const [requests, setRequests] = useState<AccessRequest[]>([])
   const [card, setCard] = useState<NFCCardInfo | null>(null)
   const [query, setQuery] = useState('')
+  const [vitals, setVitals] = useState<VitalReading[]>([])
+  const [vitalsLoading, setVitalsLoading] = useState(true)
 
   useEffect(() => {
-    Promise.allSettled([patientApi.getAccessRequests(), patientApi.getNFCInfo()])
-      .then(([r, c]) => {
+    Promise.allSettled([patientApi.getAccessRequests(), patientApi.getNFCInfo(), patientApi.getVitals()])
+      .then(([r, c, v]) => {
         if (r.status === 'fulfilled') setRequests(r.value.data ?? [])
         if (c.status === 'fulfilled') setCard(c.value.data ?? null)
-        if (r.status === 'rejected' || c.status === 'rejected') toast.error('Some dashboard data could not be loaded')
+        if (v.status === 'fulfilled') setVitals(v.value.data ?? [])
+        if (r.status === 'rejected' || c.status === 'rejected' || v.status === 'rejected') toast.error('Some dashboard data could not be loaded')
       })
+      .finally(() => setVitalsLoading(false))
   }, [])
 
   const pending = requests.filter(isPending)
@@ -126,6 +131,8 @@ export function PatientDashboard() {
           <span className="font-semibold text-pat-primary">Review</span>
         </Link>
       )}
+
+      <VitalsCard readings={vitals} loading={vitalsLoading} />
 
       <ActivityCards {...MOCK_ACTIVITY_SUMMARY} />
 
