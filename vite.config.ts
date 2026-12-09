@@ -3,6 +3,9 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 
 // Content Security Policy, built from the configured API origin
+// Set by `npm run start:lan` to serve the app to other devices on the network
+const LAN_HOST = process.env.LAN_HOST || ''
+
 function buildCsp(apiUrl: string | undefined, isDev: boolean): string {
   let apiOrigin = ''
   try {
@@ -10,7 +13,7 @@ function buildCsp(apiUrl: string | undefined, isDev: boolean): string {
   } catch {
     apiOrigin = ''
   }
-  const connect = ["'self'", apiOrigin, isDev ? 'ws://localhost:*' : ''].filter(Boolean).join(' ')
+  const connect = ["'self'", apiOrigin, isDev ? 'ws://localhost:*' : '', isDev && LAN_HOST ? `ws://${LAN_HOST}:*` : ''].filter(Boolean).join(' ')
   return [
     "default-src 'self'",
     // Dev needs inline for the React refresh preamble; production bundle is external files only
@@ -54,9 +57,11 @@ export default defineConfig(({ command, mode }) => {
     },
   },
   server: {
-    port: 3000,
+    port: Number(process.env.APP_PORT) || 3000,
+    strictPort: !!LAN_HOST,
     open: true,
-    host: 'localhost', // Do not expose the dev server on the network
+    // Only this computer can open the app, unless LAN mode names the network address to serve on
+    host: LAN_HOST || 'localhost',
     headers: devHeaders,
     // Proxy API requests to backend
     proxy: {
@@ -69,7 +74,7 @@ export default defineConfig(({ command, mode }) => {
     // HMR configuration
     hmr: {
       protocol: 'ws',
-      host: 'localhost',
+      host: LAN_HOST || 'localhost',
     },
   },
   // Same headers for `vite preview` (production-like). Real deployments must set these at the host/CDN.

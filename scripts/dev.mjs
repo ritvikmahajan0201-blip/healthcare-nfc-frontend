@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
+import os from 'node:os'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 // Reads .env (if present) so the Google client ID is set in one place for app and API
@@ -23,6 +24,23 @@ const env = {
   ADMIN_PASSWORD: 'DemoAdmin#2026',
   GOOGLE_CLIENT_ID: dotenv.VITE_GOOGLE_CLIENT_ID || '',
   ...process.env,
+}
+
+// LAN mode (`npm run start:lan`): serve on this computer's network address so phones on the same Wi-Fi can open it
+if (process.argv.includes('--lan') && !env.LAN_HOST) {
+  // First Wi-Fi / Ethernet IPv4 address of this computer
+  const nets = Object.values(os.networkInterfaces()).flat()
+  env.LAN_HOST = nets.find((n) => n && n.family === 'IPv4' && !n.internal)?.address || ''
+  if (!env.LAN_HOST) console.warn('No network address found; serving on localhost only')
+}
+const lanHost = env.LAN_HOST
+if (lanHost) {
+  const appPort = env.APP_PORT || '3003'
+  const apiPort = env.PORT || '3001'
+  env.APP_PORT = appPort
+  env.VITE_API_URL = `http://${lanHost}:${apiPort}`
+  env.CORS_ORIGINS = [env.CORS_ORIGINS || 'http://localhost:3000', `http://${lanHost}:${appPort}`].join(',')
+  console.log(`LAN mode: open http://${lanHost}:${appPort} on any device on this network`)
 }
 
 const procs = [
