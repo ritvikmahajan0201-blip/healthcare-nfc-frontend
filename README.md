@@ -115,22 +115,19 @@ The mock API keeps data in memory, so accounts disappear when it stops.
   by scanning the QR code; doctors use its 6-digit code at every sign-in.
 - **Admin:** `admin@demo.local` / `DemoAdmin#2026`, also with an authenticator app.
 
-### Google and Apple sign-in
+### Google sign-in
 
 These sign in to an account that already exists with the same email. They never create accounts,
 so patients still verify their ID and doctors still need their authenticator code.
 
 - **Without setup (development):** the buttons open a clearly labelled demo stand-in. You type the
-  email of an account you created and are signed in as if Google or Apple had confirmed it.
-  Google and Apple are not contacted. The API refuses the stand-in in production.
+  email of an account you created and are signed in as if Google had confirmed it.
+  Google is not contacted. The API refuses the stand-in in production.
 - **Real Google:** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) create an
   OAuth client ID of type *Web application*, add `http://localhost:3000` (and your real site) under
   *Authorized JavaScript origins*, then put it in `.env` as `VITE_GOOGLE_CLIENT_ID=...` and restart `npm start`.
-- **Real Apple:** needs a paid Apple Developer account and an HTTPS domain (Apple does not allow
-  `localhost`). Create a *Services ID* with Sign in with Apple, register your domain and return URL,
-  then set `VITE_APPLE_CLIENT_ID` (and `VITE_APPLE_REDIRECT_URI` if it differs from the site address).
 
-If you run the API on its own, give it the same IDs as `GOOGLE_CLIENT_ID` and `APPLE_CLIENT_ID`.
+If you run the API on its own, give it the same ID as `GOOGLE_CLIENT_ID`.
 
 ### Run the two parts separately
 

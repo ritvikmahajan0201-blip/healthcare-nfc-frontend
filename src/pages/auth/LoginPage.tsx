@@ -66,7 +66,7 @@ export function LoginPage() {
     defaultValues: { role: 'patient', remember: false },
   })
 
-  // Password and Google/Apple sign-in end the same way: a session, or the authenticator step
+  // Password and Google sign-in end the same way: a session, or the authenticator step
   const handleResult = useCallback((result: LoginResult) => {
     if ('mfaRequired' in result) setStage({ step: 'mfa', mfaToken: result.mfaToken })
     else if ('mfaSetupRequired' in result) setStage({ step: 'setup', mfaToken: result.mfaToken })

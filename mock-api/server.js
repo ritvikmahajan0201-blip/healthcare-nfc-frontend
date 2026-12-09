@@ -341,14 +341,13 @@ app.post('/auth/login', loginAccountLimiter, async (req, res) => {
   }
 });
 
-// ==================== SOCIAL SIGN-IN (Google / Apple) ====================
+// ==================== SOCIAL SIGN-IN (Google) ====================
 // Signs in to an EXISTING account whose email the provider has verified. It never creates accounts:
 // patients still register through identity screening, doctors with a licence, and doctors and admins
-// still need their authenticator code. Real sign-in needs GOOGLE_CLIENT_ID / APPLE_CLIENT_ID.
+// still need their authenticator code. Real sign-in needs GOOGLE_CLIENT_ID.
 // Without one, development offers a clearly labelled demo stand-in; production never does.
 const SOCIAL = {
   google: { clientId: process.env.GOOGLE_CLIENT_ID || '', jwks: 'https://www.googleapis.com/oauth2/v3/certs', issuers: ['https://accounts.google.com', 'accounts.google.com'] },
-  apple: { clientId: process.env.APPLE_CLIENT_ID || '', jwks: 'https://appleid.apple.com/auth/keys', issuers: ['https://appleid.apple.com'] },
 };
 const jwksCache = new Map(); // url -> { keys, at }
 
@@ -402,12 +401,12 @@ app.post('/auth/social', authLimiter, async (req, res) => {
       email = demoEmail.trim().toLowerCase();
       if (!EMAIL_RE.test(email) || email.length > 254) return res.status(400).json({ success: false, error: 'Enter a valid email' });
     } else {
-      return res.status(503).json({ success: false, error: `${provider === 'google' ? 'Google' : 'Apple'} sign-in is not set up on this server` });
+      return res.status(503).json({ success: false, error: `Google sign-in is not set up on this server` });
     }
 
     const user = users.find(u => u.email === email);
     if (!user || user.role !== role) {
-      return res.status(404).json({ success: false, code: 'NO_ACCOUNT', error: `No ${role} account uses ${email}. Create your account first, then you can sign in with ${provider === 'google' ? 'Google' : 'Apple'}.` });
+      return res.status(404).json({ success: false, code: 'NO_ACCOUNT', error: `No ${role} account uses ${email}. Create your account first, then you can sign in with Google.` });
     }
     if (user.status === 'pending_verification') {
       return res.status(403).json({ success: false, error: 'Your account is waiting for an administrator to verify your medical licence.' });

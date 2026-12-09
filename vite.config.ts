@@ -10,22 +10,21 @@ function buildCsp(apiUrl: string | undefined, isDev: boolean): string {
   } catch {
     apiOrigin = ''
   }
-  // Google Identity Services and Sign in with Apple (scripts, sign-in popups, Google's button iframe)
+  // Google Identity Services (script, sign-in popup, Google's button iframe)
   const GOOGLE = 'https://accounts.google.com'
-  const APPLE = 'https://appleid.cdn-apple.com https://appleid.apple.com'
-  const connect = ["'self'", apiOrigin, GOOGLE, 'https://appleid.apple.com', isDev ? 'ws://localhost:*' : ''].filter(Boolean).join(' ')
+  const connect = ["'self'", apiOrigin, GOOGLE, isDev ? 'ws://localhost:*' : ''].filter(Boolean).join(' ')
   return [
     "default-src 'self'",
     // Dev needs inline for the React refresh preamble; production bundle is external files only
-    isDev ? `script-src 'self' 'unsafe-inline' ${GOOGLE} ${APPLE}` : `script-src 'self' ${GOOGLE} ${APPLE}`,
+    isDev ? `script-src 'self' 'unsafe-inline' ${GOOGLE}` : `script-src 'self' ${GOOGLE}`,
     `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com ${GOOGLE}`, // Tailwind/inline styles, Google Fonts, Google button
     "img-src 'self' data: blob: https://*.googleusercontent.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     `connect-src ${connect}`,
-    `frame-src ${GOOGLE} https://appleid.apple.com`,
+    `frame-src ${GOOGLE}`,
     "object-src 'none'",
     "base-uri 'self'",
-    "form-action 'self' https://appleid.apple.com",
+    "form-action 'self'",
     "frame-ancestors 'none'",
     isDev ? '' : 'upgrade-insecure-requests',
   ].filter(Boolean).join('; ')
@@ -38,7 +37,7 @@ function securityHeaders(csp: string) {
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(self), microphone=(), geolocation=(), payment=()',
-    // Google/Apple sign-in popups must be able to report back to this page
+    // Google sign-in popups must be able to report back to this page
     'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
     'Cross-Origin-Resource-Policy': 'same-origin',
   }

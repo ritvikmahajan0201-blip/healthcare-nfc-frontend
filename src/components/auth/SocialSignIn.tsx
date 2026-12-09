@@ -4,8 +4,8 @@ import toast from 'react-hot-toast'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { Modal } from '../ui/Modal'
-import { authApi, type SocialProvider } from '../../lib/api'
-import { APPLE_CLIENT_ID, GOOGLE_CLIENT_ID, appleSignIn, renderGoogleButton } from '../../lib/social'
+import { authApi } from '../../lib/api'
+import { GOOGLE_CLIENT_ID, renderGoogleButton } from '../../lib/social'
 import type { LoginResult } from '../../types'
 
 interface SocialSignInProps {
@@ -16,7 +16,6 @@ interface SocialSignInProps {
 }
 
 type Mode = 'real' | 'demo' | 'off'
-const LABEL: Record<SocialProvider, string> = { google: 'Google', apple: 'Apple' }
 
 function GoogleIcon() {
   return (
@@ -29,54 +28,38 @@ function GoogleIcon() {
   )
 }
 
-function AppleIcon() {
-  return (
-    <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M16.37 12.73c-.02-2.3 1.88-3.4 1.96-3.46-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.47.83-.72 0-1.82-.81-2.99-.79-1.54.02-2.96.9-3.75 2.27-1.6 2.78-.41 6.89 1.15 9.14.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74 1.38 0 1.77.74 2.98.72 1.23-.02 2.01-1.12 2.76-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.39-.92-2.4-3.66zM14.1 5.98c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.1 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z" />
-    </svg>
-  )
-}
-
 /**
- * "Continue with Google / Apple". Each provider is real when its client ID is configured,
- * a labelled demo stand-in when the API allows it (development only), and hidden otherwise.
+ * "Continue with Google". Real when VITE_GOOGLE_CLIENT_ID is configured, a labelled demo
+ * stand-in when the API allows it (development only), and hidden otherwise.
  */
 export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignInProps) {
-  const [modes, setModes] = useState<Record<SocialProvider, Mode>>({
-    google: GOOGLE_CLIENT_ID ? 'real' : 'off',
-    apple: APPLE_CLIENT_ID ? 'real' : 'off',
-  })
-  const [busy, setBusy] = useState<SocialProvider | null>(null)
-  const [demo, setDemo] = useState<SocialProvider | null>(null)
+  const [mode, setMode] = useState<Mode>(GOOGLE_CLIENT_ID ? 'real' : 'off')
+  const [busy, setBusy] = useState(false)
+  const [demoOpen, setDemoOpen] = useState(false)
   const [demoEmail, setDemoEmail] = useState('')
   const googleRef = useRef<HTMLDivElement>(null)
 
-  // Ask the API which providers it accepts
+  // Ask the API whether it accepts Google sign-in
   useEffect(() => {
     authApi.socialConfig().then((res) => {
-      const c = res.data
-      if (!c) return
-      const pick = (p: SocialProvider): Mode => {
-        const configuredHere = p === 'google' ? !!GOOGLE_CLIENT_ID : !!APPLE_CLIENT_ID
-        if (configuredHere && c[p].enabled) return 'real'
-        return c[p].demo ? 'demo' : 'off'
-      }
-      setModes({ google: pick('google'), apple: pick('apple') })
-    }, () => setModes({ google: 'off', apple: 'off' }))
+      const g = res.data?.google
+      if (!g) return
+      setMode(GOOGLE_CLIENT_ID && g.enabled ? 'real' : g.demo ? 'demo' : 'off')
+    }, () => setMode('off'))
   }, [])
 
-  const send = async (provider: SocialProvider, body: { idToken?: string; demoEmail?: string }) => {
-    setBusy(provider)
+  const send = async (body: { idToken?: string; demoEmail?: string }) => {
+    setBusy(true)
     try {
-      const res = await authApi.socialLogin({ provider, role, remember, ...body })
+      const res = await authApi.socialLogin({ provider: 'google', role, remember, ...body })
       if (res.data) {
-        setDemo(null)
+        setDemoOpen(false)
         onResult(res.data)
       }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Sign-in failed', { duration: 6000 })
     } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
 
@@ -85,24 +68,12 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
   sendRef.current = send
   useEffect(() => {
     const el = googleRef.current
-    if (modes.google !== 'real' || !el) return
+    if (mode !== 'real' || !el) return
     el.innerHTML = ''
-    renderGoogleButton(el, el.offsetWidth, (token) => sendRef.current('google', { idToken: token })).catch((e: Error) => toast.error(e.message))
-  }, [modes.google])
+    renderGoogleButton(el, el.offsetWidth, (token) => sendRef.current({ idToken: token })).catch((e: Error) => toast.error(e.message))
+  }, [mode])
 
-  const startApple = async () => {
-    try {
-      const token = await appleSignIn()
-      await send('apple', { idToken: token })
-    } catch (e) {
-      // Closing Apple's popup is not an error worth showing
-      const msg = (e as { error?: string })?.error ?? (e as Error)?.message
-      if (msg && msg !== 'popup_closed_by_user') toast.error(msg)
-    }
-  }
-
-  const providers = (['google', 'apple'] as const).filter((p) => modes[p] !== 'off')
-  if (providers.length === 0) return null
+  if (mode === 'off') return null
 
   return (
     <>
@@ -115,39 +86,27 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
         </div>
       </div>
 
-      <div className={providers.length === 2 ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-1'}>
-        {providers.map((p) =>
-          p === 'google' && modes.google === 'real' ? (
-            <div key={p} ref={googleRef} className="min-h-[44px] flex justify-center" aria-label="Continue with Google" />
-          ) : (
-            <Button
-              key={p}
-              type="button"
-              variant="secondary"
-              disabled={disabled || busy !== null}
-              loading={busy === p}
-              onClick={() => (modes[p] === 'real' ? startApple() : setDemo(p))}
-              leftIcon={p === 'google' ? <GoogleIcon /> : <AppleIcon />}
-            >
-              {LABEL[p]}
-            </Button>
-          ),
-        )}
-      </div>
+      {mode === 'real' ? (
+        <div ref={googleRef} className="min-h-[44px] flex justify-center" aria-label="Continue with Google" />
+      ) : (
+        <Button type="button" variant="secondary" className="w-full" disabled={disabled || busy} loading={busy} onClick={() => setDemoOpen(true)} leftIcon={<GoogleIcon />}>
+          Google
+        </Button>
+      )}
 
-      <Modal isOpen={demo !== null} onClose={() => setDemo(null)} title={`Demo ${demo ? LABEL[demo] : ''} sign-in`}>
+      <Modal isOpen={demoOpen} onClose={() => setDemoOpen(false)} title="Demo Google sign-in">
         <form
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault()
-            if (demo) send(demo, { demoEmail })
+            send({ demoEmail })
           }}
         >
           <p className="flex items-start gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
             <FlaskConical className="w-4 h-4 mt-0.5 flex-shrink-0" />
             <span>
-              This is a stand-in for demos: {demo ? LABEL[demo] : ''} is not contacted. Enter the email of an account you have already
-              created and you are signed in as if {demo ? LABEL[demo] : ''} had confirmed it. Add a client ID to use the real thing.
+              This is a stand-in for demos: Google is not contacted. Enter the email of an account you have already
+              created and you are signed in as if Google had confirmed it. Add a client ID to use the real thing.
             </span>
           </p>
           <Input
@@ -161,8 +120,8 @@ export function SocialSignIn({ role, remember, disabled, onResult }: SocialSignI
             autoFocus
           />
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" onClick={() => setDemo(null)}>Cancel</Button>
-            <Button type="submit" loading={busy !== null}>Continue</Button>
+            <Button type="button" variant="secondary" onClick={() => setDemoOpen(false)}>Cancel</Button>
+            <Button type="submit" loading={busy}>Continue</Button>
           </div>
         </form>
       </Modal>

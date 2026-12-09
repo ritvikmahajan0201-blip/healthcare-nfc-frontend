@@ -24,7 +24,7 @@ import type {
 import { secureStorage, rateLimiter, sanitizeObject } from './secureStorage'
 
 // Without a .env file (a fresh clone), development talks to the bundled mock API
-export type SocialProvider = 'google' | 'apple'
+export type SocialProvider = 'google'
 
 const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:3001' : '/api')
 
@@ -282,7 +282,7 @@ export const authApi = {
   socialConfig: () =>
     fetchApiWithRetry<ApiResponse<Record<SocialProvider, { enabled: boolean; demo: boolean }>>>('/auth/social/config', {}, false),
 
-  /** Sign in to an existing account with a Google/Apple ID token, or (development only) a demo email */
+  /** Sign in to an existing account with a Google ID token, or (development only) a demo email */
   socialLogin: (body: { provider: SocialProvider; role: LoginRole; remember: boolean; idToken?: string; demoEmail?: string }) =>
     fetchApiWithRetry<ApiResponse<LoginResult>>('/auth/social', { method: 'POST', body: JSON.stringify(body) }, false),
 

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
-// Reads .env (if present) so the Google/Apple client IDs are set in one place for app and API
+// Reads .env (if present) so the Google client ID is set in one place for app and API
 const dotenv = {}
 const envFile = path.join(root, '.env')
 if (existsSync(envFile)) {
@@ -22,7 +22,6 @@ const env = {
   ADMIN_EMAIL: 'admin@demo.local',
   ADMIN_PASSWORD: 'DemoAdmin#2026',
   GOOGLE_CLIENT_ID: dotenv.VITE_GOOGLE_CLIENT_ID || '',
-  APPLE_CLIENT_ID: dotenv.VITE_APPLE_CLIENT_ID || '',
   ...process.env,
 }
 
