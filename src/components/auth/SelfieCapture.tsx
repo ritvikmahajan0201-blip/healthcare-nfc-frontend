@@ -16,6 +16,7 @@ export function SelfieCapture({ value, onChange, error }: SelfieCaptureProps) {
   const [cameraOn, setCameraOn] = useState(false)
   const [cameraError, setCameraError] = useState<string | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!value) {
@@ -105,12 +106,16 @@ export function SelfieCapture({ value, onChange, error }: SelfieCaptureProps) {
           aria-label="Upload selfie"
           onChange={(e) => {
             const f = e.target.files?.[0]
-            if (f) onChange(f)
+            // Same limits the server applies, so a bad photo is caught here and not at the final step
+            if (f && !/^image\/(jpeg|png)$/.test(f.type)) setUploadError('Use a JPEG or PNG photo')
+            else if (f && f.size < 10 * 1024) setUploadError('This photo is too small to verify. Use a clearer, larger photo.')
+            else if (f && f.size > 10 * 1024 * 1024) setUploadError('Photo is larger than 10 MB')
+            else if (f) { setUploadError(null); onChange(f) }
             e.target.value = ''
           }}
         />
       </div>
-      {(cameraError || error) && <p className="text-sm text-red-600 text-center">{cameraError || error}</p>}
+      {(uploadError || cameraError || error) && <p className="text-sm text-red-600 text-center">{uploadError || cameraError || error}</p>}
     </div>
   )
 }

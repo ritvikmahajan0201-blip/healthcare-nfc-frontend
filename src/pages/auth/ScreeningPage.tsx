@@ -85,6 +85,7 @@ export function ScreeningPage() {
     const e: Record<string, string> = {}
     if (s === 'account') {
       if (name.trim().length < 2) e.name = 'Enter your full name as on your ID'
+      else if (/[<>]/.test(name)) e.name = 'Name cannot contain < or >'
       if (!emailProof) e.email = 'Verify your email with the code we send'
       if (!phoneProof) e.phone = 'Verify your phone with the code we send'
       const age = ageFrom(dob)
@@ -152,6 +153,10 @@ export function ScreeningPage() {
       setCaptcha(null)
       if (/verify your email/i.test(msg)) { setEmailProof(null); setStep('account') }
       if (/verify your phone/i.test(msg)) { setPhoneProof(null); setStep('account') }
+      // Send the user back to the step that needs fixing instead of leaving them on review
+      else if (/email already registered/i.test(msg)) { setErrors({ email: 'This email already has an account. Sign in instead.' }); setStep('account') }
+      else if (/selfie/i.test(msg)) { setSelfie(null); setErrors({ selfie: msg }); setStep('selfie') }
+      else if (/(?:^|[^a-z])ID(?:[^a-z]|$)|aadhaar|PAN|passport|licen[cs]e/i.test(msg)) { setErrors({ idNumber: msg }); setStep('identity') }
     } finally {
       setSubmitting(false)
     }

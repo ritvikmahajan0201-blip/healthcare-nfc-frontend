@@ -27,11 +27,11 @@ A modern, secure frontend for healthcare NFC card system. Patients can upload me
 ## Tech Stack
 
 - **Framework**: React 18 with TypeScript
-- **Build Tool**: Vite 5
+- **Build Tool**: Vite
 - **Styling**: Tailwind CSS 3
 - **State Management**: Zustand
 - **Forms**: React Hook Form with Zod validation
-- **Routing**: React Router 6
+- **Routing**: React Router 7
 - **Icons**: Lucide React
 - **Notifications**: React Hot Toast
 - **Animations**: Framer Motion
@@ -88,26 +88,39 @@ src/
 ## Getting Started
 
 ### Prerequisites
-- Node.js 18+
-- npm or yarn
 
-### Installation
+- Node.js 18.18 or newer (includes npm)
+- Git
+
+### Run it locally
 
 ```bash
-# Clone the repository
+git clone https://github.com/ritvikmahajan0201-blip/healthcare-nfc-frontend.git
 cd healthcare-nfc-frontend
-
-# Install dependencies
-npm install
-
-# Copy environment variables
-cp .env.example .env
-
-# Start development server
-npm run dev
+npm install     # also installs the mock API in mock-api/
+npm start       # starts the API on :3001 and the app on http://localhost:3000
 ```
 
-The app will be available at `http://localhost:3000`
+No `.env` file is needed: in development the app talks to the bundled mock API at `http://localhost:3001`.
+`npm start` runs in demo mode, so new accounts are approved instantly. Stop it with Ctrl+C.
+The mock API keeps data in memory, so accounts disappear when it stops.
+
+### Demo sign-up and sign-in
+
+- **Patient:** "Create account" → Patient. Email and phone codes appear on screen in a toast
+  (they are also printed in the terminal). Use a real-format ID, for example a valid Aadhaar number,
+  a photo or PDF of any document, and a selfie (camera, or a JPEG/PNG photo of at least 10 KB).
+- **Doctor:** "Create account" → Doctor, with any registration number such as `MCI-12345`.
+  On first sign-in you link an authenticator app (Google Authenticator, Microsoft Authenticator, Authy)
+  by scanning the QR code; doctors use its 6-digit code at every sign-in.
+- **Admin:** `admin@demo.local` / `DemoAdmin#2026`, also with an authenticator app.
+
+### Run the two parts separately
+
+```bash
+npm run dev                 # web app only (port 3000)
+cd mock-api && npm start    # API only (port 3001); set DEMO_AUTO_APPROVE=true for instant approval
+```
 
 ### Build for Production
 
@@ -119,7 +132,7 @@ npm run build
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `VITE_API_URL` | Backend API base URL | `http://localhost:8000/api` |
+| `VITE_API_URL` | Backend API base URL | `http://localhost:3001` in development |
 | `VITE_ENABLE_CAMERA_SCAN` | Enable camera-based NFC scanning | `false` |
 | `VITE_ENABLE_PWA` | Enable Progressive Web App features | `false` |
 

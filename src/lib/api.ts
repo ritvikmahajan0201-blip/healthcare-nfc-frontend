@@ -23,7 +23,8 @@ import type {
 
 import { secureStorage, rateLimiter, sanitizeObject } from './secureStorage'
 
-const API_BASE = import.meta.env.VITE_API_URL || '/api'
+// Without a .env file (a fresh clone), development talks to the bundled mock API
+const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:3001' : '/api')
 
 class ApiError extends Error {
   constructor(

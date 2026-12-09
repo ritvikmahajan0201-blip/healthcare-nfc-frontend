@@ -43,7 +43,7 @@ function securityHeaders(csp: string) {
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_')
   const isDev = command === 'serve' && mode !== 'production'
-  const devHeaders = securityHeaders(buildCsp(env.VITE_API_URL, isDev))
+  const devHeaders = securityHeaders(buildCsp(env.VITE_API_URL || (isDev ? 'http://localhost:3001' : undefined), isDev))
   const previewHeaders = securityHeaders(buildCsp(env.VITE_API_URL, false))
 
   return {
